@@ -127,14 +127,10 @@ public partial class MainWindow : Window
             KnownInput.Text=string.Join(Environment.NewLine,current["known_readings"]?.AsArray().Select(r=>$"{Text(r?["surface"])}={Text(r?["reading"])}") ?? []);
         }
         var selected=(Questions.SelectedItem as QuestionRow)?.Id;
-        Questions.ItemsSource=current["questions"]?.AsArray().OfType<JsonObject>().Select(q=>
-        {
-            var answer=current["user_answers"]?.AsArray().FirstOrDefault(a=>Text(a?["id"])==Text(q["id"]));
-            var proposed=Text(answer?["reading"]);
-            if(proposed.Length==0)proposed=Text(q["primary_readings"]?.AsArray().FirstOrDefault() ?? q["choices"]?.AsArray().FirstOrDefault());
-            return new QuestionRow {Id=Text(q["id"]),Label=Text(q["surface"])+"　"+string.Join(" / ",q["choices"]?.AsArray().Select(Text) ?? []),Data=q,ProposedReading=proposed,
-                DecisionState=answer==null ? "未回答":Text(answer["action"])=="accept" ? "採用済み："+Text(answer["reading"]):"不採用（登録しない）"};
-        }).ToList();
+        var answers = current["user_answers"]?.AsArray();
+        Questions.ItemsSource = current["questions"]?.AsArray().OfType<JsonObject>()
+            .Select(question => QuestionRow.From(question, answers))
+            .ToList();
         Questions.SelectedItem=Questions.Items.Cast<QuestionRow>().FirstOrDefault(q=>q.Id==selected) ?? Questions.Items.Cast<QuestionRow>().FirstOrDefault();
         ResumeButton.Content=Text(current["status"])=="candidates_ready" ? "候補を適用して再開" : "選択した実行を再開";
         StatusText.Text=JobState(current);
@@ -249,20 +245,10 @@ public partial class MainWindow : Window
             ChosenReading.ItemsSource=null;ChosenReading.Text="";RegistrationSurface.Clear();RegistrationReading.Clear();DecisionReason.Clear();return;
         }
         var q=question.Data;QuestionContext.Text=Text(q["context"]);
-        var providerStates=new Dictionary<string,string> { ["ok"]="応答取得",["unavailable"]="照会失敗",["disabled"]="無効",["not_configured"]="キー未設定" };
-        var tts=string.Join(" / ",q["tts_readings"]?.AsArray().Select(Text) ?? []);
-        var explanation=Text(q["tts_status"]) switch {"recalculated"=>"保存済みTTS解析を再照合", "unsupported"=>"選択したエンジンは発音解析に非対応。文字起こしの結果を参照してください。","unmapped"=>"解析は取得済みですが対象語に対応づけできません", "not_recorded"=>"TTS解析が未取得",_=>"TTS解析の発音"};
-        var lines=new List<string> {$"一次LLMの仮説（{Text(q["primary_model"])}）："+string.Join(" / ",q["primary_readings"]?.AsArray().Select(Text) ?? []),$"TTSの発音：{(tts.Length>0 ? tts:"未確定")}（{explanation}）"};
-        var asrName=Text(q["asr_provider"])=="transcription-server" ? "TranscriptionServer "+Text(q["asr_model"]) : "ローカルWhisper";
-        lines.Add($"{asrName}の文字起こし："+(q["whisper_recorded"]?.GetValue<bool>()==true ? Text(q["whisper_text"]):"未実施"));
-        lines.AddRange(q["opinions"]?.AsArray().Select(p=>$"{Text(p?["provider"])}（{Text(p?["model"])}）：{Text(p?["opinion"]?["reading"])}　{Text(p?["opinion"]?["reason"])}（{providerStates.GetValueOrDefault(Text(p?["status"]),Text(p?["status"]))}{(p?["http_status"]!=null ? " HTTP "+Text(p["http_status"]):"")}）") ?? []);
-        lines.AddRange(q["votes"]?.AsArray().Select(v=>$"有効票：{Text(v?["provider"])} → {Text(v?["reading"])}") ?? []);
-        lines.AddRange(q["abstentions"]?.AsArray().Select(v=>$"棄権：{Text(v?["provider"])}（{Text(v?["reason"])}）") ?? []);
-        lines.Add("判定理由："+Text(q["reason"]));
-        Opinions.Text=string.Join(Environment.NewLine,lines);
+        Opinions.Text = question.OpinionText();
         ChosenReading.ItemsSource=q["choices"]?.AsArray().Select(Text).ToList();ChosenReading.Text="";
         Decision.SelectedIndex=0;DecisionReason.Clear();RegistrationSurface.Clear();RegistrationReading.Clear();
-        var saved=current?["user_answers"]?.AsArray().FirstOrDefault(a=>Text(a?["id"])==question.Id);
+        var saved = question.FindAnswer(current?["user_answers"]?.AsArray());
         if(saved!=null)
         {
             Decision.SelectedIndex=Text(saved["action"])=="accept" ? 1:2;ChosenReading.Text=Text(saved["reading"]);DecisionReason.Text=Text(saved["reason"]);
@@ -400,11 +386,3 @@ public partial class MainWindow : Window
     void PlayAfter_Click(object sender,RoutedEventArgs e)=>_=Safe(()=>{Play("audio_after");return Task.CompletedTask;});
     void StopAudio_Click(object sender,RoutedEventArgs e)=>player.Stop();
 }
-
-public sealed class SettingRow {public string Key {get;set;}="";public string Label {get;set;}="";public string Value {get;set;}="";}
-public sealed class QuestionRow {public string Id {get;set;}="";public string Label {get;set;}="";public JsonObject Data {get;set;}=new();public string ProposedReading {get;set;}="";public string ProposalLabel=>"採用する読み："+ProposedReading;public string DecisionState {get;set;}="";}
-public sealed class HistoryRow {public string Id {get;set;}="";public string Label {get;set;}="";public string State {get;set;}="";public string Before {get;set;}="";public string After {get;set;}="";public string Original {get;set;}="";}
-public sealed class DiagnosticRow {public string Name {get;set;}="";public string State {get;set;}="";public string Detail {get;set;}="";}
-public sealed class DictionaryRow {public string Priority {get;set;}="";public string Surface {get;set;}="";public string Reading {get;set;}="";public string Accent {get;set;}="";public string State {get;set;}="";}
-public sealed class DictionaryCheckRow {public string Surface {get;set;}="";public string Reading {get;set;}="";public string State {get;set;}="";public string Existing {get;set;}="";}
-public sealed class LlmCallRow {public string Id {get;set;}="";public string Label {get;set;}="";public JsonObject Data {get;set;}=new();}

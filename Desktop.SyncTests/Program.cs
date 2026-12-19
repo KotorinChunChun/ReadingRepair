@@ -45,6 +45,41 @@ internal static class Program
         var check=await Cli("check-dictionary",payload);payload["dictionary_sha256"]=check["dictionary_sha256"]!.ToString();
         Check((await Cli("add-dictionary",payload))["status"]!.ToString()=="registered","別プロセスのCLI辞書登録");
     }
+    static async Task PrepareQuestion()
+    {
+        var job = await Cli("create", new JsonObject { ["text"] = "舞台の上手", ["mode"] = "verify" });
+        var folder = Path.Combine(TestRoot, "runs", job["id"]!.ToString());
+        var question = new JsonObject
+        {
+            ["id"] = "sample", ["surface"] = "上手", ["context"] = "舞台の上手",
+            ["choices"] = new JsonArray("ジョウズ", "カミテ"),
+            ["primary_readings"] = new JsonArray("ジョウズ"), ["primary_model"] = "sample",
+            ["tts_status"] = "unsupported", ["whisper_recorded"] = true,
+            ["asr_provider"] = "transcription-server", ["asr_model"] = "whisper/small",
+            ["whisper_text"] = "舞台の上手", ["reason"] = "確認用",
+            ["opinions"] = new JsonArray(new JsonObject
+            {
+                ["provider"] = "gemini", ["status"] = "unavailable", ["http_status"] = 503
+            })
+        };
+        var answer = new JsonObject { ["id"] = "sample", ["action"] = "accept", ["reading"] = "カミテ" };
+        await File.WriteAllTextAsync(Path.Combine(folder, "confirmation-questions.json"),
+            new JsonObject { ["questions"] = new JsonArray(question) }.ToJsonString());
+        await File.WriteAllTextAsync(Path.Combine(folder, "user-answers.json"),
+            new JsonObject { ["answers"] = new JsonArray(answer) }.ToJsonString());
+    }
+
+    static void CheckQuestion(MainWindow window)
+    {
+        var questions = (ListBox)window.FindName("Questions");
+        var opinions = ((TextBox)window.FindName("Opinions")).Text;
+        Check(questions.SelectedItem is QuestionRow { ProposedReading: "カミテ", DecisionState: "採用済み：カミテ" },
+            "保存済みの回答を一次案より優先する");
+        Check(opinions.Contains("TranscriptionServer whisper/smallの文字起こし：舞台の上手")
+            && opinions.Contains("発音解析に非対応"), "解析非対応と保存済み文字起こしを区別する");
+        Check(opinions.Contains("照会失敗 HTTP 503"), "照会失敗の状態とHTTPコードを表示する");
+    }
+
     static async Task Run()
     {
         if(File.Exists(Settings))throw new Exception("新しい隔離出力先を指定してください。");
@@ -53,9 +88,11 @@ internal static class Program
         await File.WriteAllTextAsync(dictionary,"{\"format\":\"readingrepair.dictionary.v1\",\"entries\":[]}");
         var env=Path.Combine(TestRoot,"tts.env");await File.WriteAllTextAsync(env,"TTS_URL=http://127.0.0.1:1/tts\n");
         await Cli("save-settings",new JsonObject {["tts_engine"]="http-wav",["api_dictionary_file"]=dictionary,["tts_env"]=env,["runs_root"]=Path.Combine(TestRoot,"runs")});
+        await PrepareQuestion();
         var window=new MainWindow();
         var initialize=(Task)typeof(MainWindow).GetMethod("InitializeBackend",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(window,null)!;
         await initialize;
+        CheckQuestion(window);
         var grid=(DataGrid)window.FindName("DictionaryGrid");
         var surface=(TextBox)window.FindName("DictionarySurface");var reading=(TextBox)window.FindName("DictionaryReading");
         var add=(Button)window.FindName("AddDictionaryButton");

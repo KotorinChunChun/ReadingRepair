@@ -117,6 +117,56 @@ internal static class Program
         SendMessage(hwnd, 0x101, 0x0D, unchecked((nint)0xC01C0001));
     }
 
+    static void InputEntry(AutomationElement main, nint hwnd, Entry entry)
+    {
+        var title = Find(main, "ユーザー辞書").Current.BoundingRectangle;
+        var lists = main.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.List)).Cast<AutomationElement>()
+            .Where(e => e.Current.BoundingRectangle.Left >= title.Left && e.Current.BoundingRectangle.Top >= title.Bottom).ToArray();
+        if (lists.Length != 1) throw new InvalidOperationException("辞書リストが一意ではありません。");
+        var grid = (GridPattern)lists[0].GetCurrentPattern(GridPattern.Pattern);
+        var row = grid.GetItem(grid.Current.RowCount - 1, 0);
+        ((SelectionItemPattern)row.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
+        var surfaceEdit = InputForLabel(main, "表記:");
+        var pronunciationEdit = InputForLabel(main, "発音:");
+        if (TextOf(surfaceEdit).Length != 0) throw new InvalidOperationException("新規行の選択を確認できません。");
+        ReplaceText(hwnd, surfaceEdit, entry.Surface);
+        Enter(hwnd);
+        ReplaceText(hwnd, pronunciationEdit, entry.Reading);
+        Enter(hwnd);
+    }
+
+    static Dictionary<string, string> VerifyEntry(string dictionaryFile, Entry entry, Dictionary<string, string> existing)
+    {
+        var wait = Stopwatch.StartNew();
+        while (wait.Elapsed.TotalSeconds < 3)
+        {
+            var now = ReadDictionary(dictionaryFile);
+            if (ExistingReading(now, entry) != null) break;
+            Thread.Sleep(30);
+        }
+        var after = ReadDictionary(dictionaryFile);
+        if (ExistingReading(after, entry) == null) throw new InvalidOperationException("辞書ファイルで登録結果を確認できません。");
+        if (existing.Any(pair => !after.TryGetValue(pair.Key, out var value) || value != pair.Value)) throw new InvalidOperationException("既存辞書項目の保持を確認できません。");
+        return after;
+    }
+
+    static (TogglePattern Toggle, nint Hwnd) OpenDictionary(AutomationElement main)
+    {
+        var button = Find(main, "user dictionary");
+        var toggle = (TogglePattern)button.GetCurrentPattern(TogglePattern.Pattern);
+        if (toggle.Current.ToggleState != ToggleState.On) toggle.Toggle();
+        var hwnd = (nint)main.Current.NativeWindowHandle;
+        if (IsIconic(hwnd))
+        {
+            ShowWindowAsync(hwnd, 9);
+            var restoreWatch = Stopwatch.StartNew();
+            while (IsIconic(hwnd) && restoreWatch.Elapsed.TotalSeconds < 3) Thread.Sleep(50);
+            if (IsIconic(hwnd)) throw new InvalidOperationException("辞書登録のためのウィンドウ復元に失敗しました。");
+            Thread.Sleep(150);
+        }
+        return (toggle, hwnd);
+    }
+
     static void Register(AutomationElement main, string planFile, string journalFile, string dictionaryFile)
     {
         var plan = JsonSerializer.Deserialize<Plan>(File.ReadAllText(planFile, Encoding.UTF8), JsonOptions) ?? throw new InvalidOperationException("登録計画が空です。");
@@ -133,18 +183,7 @@ internal static class Program
         var events = new List<object>();
         void Save() => File.WriteAllText(journalFile, JsonSerializer.Serialize(new { backup, method = "UIA + SendMessageTimeout", entries = events }, JsonOptions), new UTF8Encoding(false));
         Save();
-        var button = Find(main, "user dictionary");
-        var toggle = (TogglePattern)button.GetCurrentPattern(TogglePattern.Pattern);
-        if (toggle.Current.ToggleState != ToggleState.On) toggle.Toggle();
-        var hwnd = (nint)main.Current.NativeWindowHandle;
-        if (IsIconic(hwnd))
-        {
-            ShowWindowAsync(hwnd, 9);
-            var restoreWatch = Stopwatch.StartNew();
-            while (IsIconic(hwnd) && restoreWatch.Elapsed.TotalSeconds < 3) Thread.Sleep(50);
-            if (IsIconic(hwnd)) throw new InvalidOperationException("辞書登録のためのウィンドウ復元に失敗しました。");
-            Thread.Sleep(150);
-        }
+        var (toggle, hwnd) = OpenDictionary(main);
         foreach (var entry in plan.Entries)
         {
             var watch = Stopwatch.StartNew();
@@ -154,30 +193,8 @@ internal static class Program
             }
             try
             {
-                var title = Find(main, "ユーザー辞書").Current.BoundingRectangle;
-                var lists = main.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.List)).Cast<AutomationElement>()
-                    .Where(e => e.Current.BoundingRectangle.Left >= title.Left && e.Current.BoundingRectangle.Top >= title.Bottom).ToArray();
-                if (lists.Length != 1) throw new InvalidOperationException("辞書リストが一意ではありません。");
-                var grid = (GridPattern)lists[0].GetCurrentPattern(GridPattern.Pattern);
-                var row = grid.GetItem(grid.Current.RowCount - 1, 0);
-                ((SelectionItemPattern)row.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
-                var surfaceEdit = InputForLabel(main, "表記:");
-                var pronunciationEdit = InputForLabel(main, "発音:");
-                if (TextOf(surfaceEdit).Length != 0) throw new InvalidOperationException("新規行の選択を確認できません。");
-                ReplaceText(hwnd, surfaceEdit, entry.Surface);
-                Enter(hwnd);
-                ReplaceText(hwnd, pronunciationEdit, entry.Reading);
-                Enter(hwnd);
-                var wait = Stopwatch.StartNew();
-                while (wait.Elapsed.TotalSeconds < 3)
-                {
-                    var now = ReadDictionary(dictionaryFile);
-                    if (ExistingReading(now, entry) != null) break;
-                    Thread.Sleep(30);
-                }
-                var after = ReadDictionary(dictionaryFile);
-                if (ExistingReading(after, entry) == null) throw new InvalidOperationException("辞書ファイルで登録結果を確認できません。");
-                if (existing.Any(pair => !after.TryGetValue(pair.Key, out var value) || value != pair.Value)) throw new InvalidOperationException("既存辞書項目の保持を確認できません。");
+                InputEntry(main, hwnd, entry);
+                var after = VerifyEntry(dictionaryFile, entry, existing);
                 existing = after;
                 var storedSurface = after.ContainsKey(entry.Surface) ? entry.Surface : StorageSurface(entry.Surface);
                 events.Add(new { entry.Surface, entry.Reading, storedSurface, state = "registered", elapsedMs = watch.Elapsed.TotalMilliseconds }); Save();

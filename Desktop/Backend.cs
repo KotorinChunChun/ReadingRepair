@@ -28,30 +28,78 @@ internal sealed class Backend
         var path=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Programs","Python","Python312","python.exe");
         return File.Exists(path) ? path : "python";
     }
-    public async Task<JsonNode> Call(string command,JsonNode? payload=null,string? job=null,Action<JsonObject>? progress=null,params string[] options)
+    ProcessStartInfo CreateStartInfo(string command, bool hasInput, string? job, string[] options)
     {
-        var bundled=Path.Combine(Workspace,"backend","ReadingRepair.Backend.exe");
-        var start=new ProcessStartInfo(File.Exists(bundled) ? bundled : Python()) { UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardInputEncoding=new UTF8Encoding(false),StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8,WorkingDirectory=Workspace };
-        if(!File.Exists(bundled))foreach(var arg in new[]{"-X","utf8","-u",Path.Combine(Workspace,"backend","application.py")})start.ArgumentList.Add(arg);
-        foreach(var arg in new[]{command,"--workspace",Workspace,"--settings",SettingsFile})start.ArgumentList.Add(arg);
-        if(job!=null) { start.ArgumentList.Add("--job");start.ArgumentList.Add(job); }
-        if(payload!=null) start.ArgumentList.Add("--stdin");
-        foreach(var option in options) start.ArgumentList.Add(option);
-        using var process=Process.Start(start) ?? throw new InvalidOperationException("共通処理を起動できませんでした。");
-        var errors=process.StandardError.ReadToEndAsync();
-        if(payload!=null) await process.StandardInput.WriteAsync(payload.ToJsonString());
-        process.StandardInput.Close();
-        JsonNode? result=null; string? error=null;
-        while(await process.StandardOutput.ReadLineAsync() is { } line)
+        var bundled = Path.Combine(Workspace, "backend", "ReadingRepair.Backend.exe");
+        var useBundle = File.Exists(bundled);
+        var start = new ProcessStartInfo(useBundle ? bundled : Python())
         {
-            JsonObject? item; try { item=JsonNode.Parse(line) as JsonObject; } catch { continue; }
-            if(item==null)continue;
-            if(item["type"]?.GetValue<string>()=="result") result=item["result"]?.DeepClone();
-            else if(item["type"]?.GetValue<string>()=="error") error=item["message"]?.GetValue<string>();
-            else progress?.Invoke(item);
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardInputEncoding = new UTF8Encoding(false),
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+            WorkingDirectory = Workspace
+        };
+        if (!useBundle)
+        {
+            foreach (var argument in new[] { "-X", "utf8", "-u", Path.Combine(Workspace, "backend", "application.py") })
+                start.ArgumentList.Add(argument);
         }
-        await process.WaitForExitAsync(); await errors;
-        if(error!=null)throw new InvalidOperationException(error);
+        foreach (var argument in new[] { command, "--workspace", Workspace, "--settings", SettingsFile })
+            start.ArgumentList.Add(argument);
+        if (job != null)
+        {
+            start.ArgumentList.Add("--job");
+            start.ArgumentList.Add(job);
+        }
+        if (hasInput) start.ArgumentList.Add("--stdin");
+        foreach (var option in options) start.ArgumentList.Add(option);
+        return start;
+    }
+
+    static async Task<(JsonNode? Result, string? Error)> ReadMessages(TextReader output, Action<JsonObject>? progress)
+    {
+        JsonNode? result = null;
+        string? error = null;
+        while (await output.ReadLineAsync() is { } line)
+        {
+            JsonObject? item;
+            try { item = JsonNode.Parse(line) as JsonObject; }
+            catch (System.Text.Json.JsonException) { continue; }
+            if (item == null) continue;
+            switch (item["type"]?.GetValue<string>())
+            {
+                case "result":
+                    result = item["result"]?.DeepClone();
+                    break;
+                case "error":
+                    error = item["message"]?.GetValue<string>();
+                    break;
+                default:
+                    progress?.Invoke(item);
+                    break;
+            }
+        }
+        return (result, error);
+    }
+
+    public async Task<JsonNode> Call(string command, JsonNode? payload = null, string? job = null,
+        Action<JsonObject>? progress = null, params string[] options)
+    {
+        var start = CreateStartInfo(command, payload != null, job, options);
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("共通処理を起動できませんでした。");
+        // 標準エラーの詰まりを防ぎ、画面にはCLIの構造化されたエラーだけを渡す。
+        var errors = process.StandardError.BaseStream.CopyToAsync(Stream.Null);
+        if (payload != null) await process.StandardInput.WriteAsync(payload.ToJsonString());
+        process.StandardInput.Close();
+        var (result, error) = await ReadMessages(process.StandardOutput, progress);
+        await process.WaitForExitAsync();
+        await errors;
+        if (error != null) throw new InvalidOperationException(error);
         return result ?? throw new InvalidOperationException("処理結果を取得できませんでした。Pythonと設定を確認してください。");
     }
 }
