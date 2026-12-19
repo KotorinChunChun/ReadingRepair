@@ -137,6 +137,26 @@ class ApplicationTests(unittest.TestCase):
         with self.assertRaises(ValueError):self.app.answer(job['id'],{'answers':[]})
         self.assertEqual(self.app.status(job['id'])['status'],'pending_confirmation')
 
+    def test_status_shares_evidence_only_within_one_request(self):
+        job = self.app.create({'text': '上手と下手'})
+        folder = self.app.directory(job['id'])
+        rows = [{'id': word, 'surface': word, 'reference_readings': [], 'tts_readings': []}
+                for word in ('上手', '下手')]
+        lab.save(folder / 'confirmation-questions.json', {'questions': rows})
+        lab.save(folder / 'adjudication.json', {'decisions': rows})
+        transcript = folder / 'before-2-whisper.json'
+        analysis = folder / 'before-2-talk-analysis.json'
+        lab.save(transcript, {'text': '前回'})
+        lab.save(analysis, {'supported': False, 'analyzed_text': ''})
+        with patch('lab.load', wraps=lab.load) as read:
+            questions = self.app.status(job['id'], include_progress=False)['questions']
+        for file in (transcript, analysis):
+            self.assertEqual(sum(call.args[0] == file for call in read.call_args_list), 1)
+        self.assertEqual([q['tts_status'] for q in questions], ['unsupported', 'unsupported'])
+        self.assertEqual([q['whisper_text'] for q in questions], ['前回', '前回'])
+        lab.save(transcript, {'text': '再開後'})
+        self.assertEqual(self.app.status(job['id'], include_progress=False)['questions'][0]['whisper_text'], '再開後')
+
     def test_history_uses_saved_jobs_and_keeps_old_scores(self):
         job=self.app.create({'text':'上手'}); self.execute(job)
         history=self.app.history()

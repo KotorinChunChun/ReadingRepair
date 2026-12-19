@@ -2,11 +2,10 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import importlib.util
-import io
 import json
 import os
 from pathlib import Path
@@ -23,7 +22,8 @@ import llm_records
 import tts_backends
 import dictionary_git
 import transcription_server
-from adjudication import load_answers,tts_occurrences
+from adjudication import load_answers
+from job_evidence import confirmation_questions
 from reviewers import Config
 
 WORKSPACE = Path(sys.executable).resolve().parent.parent if getattr(sys,'frozen',False) else Path(__file__).resolve().parent.parent
@@ -205,45 +205,14 @@ class Application:
     def status(self, identifier, include_progress=True):
         path = self.directory(identifier); job = lab.load(path / 'app-job.json')
         manifest = lab.load(path / 'manifest.json') if (path / 'manifest.json').is_file() else {}
-        questions = []
-        for name in ('confirmation-questions.json', 'post-confirmation-questions.json'):
-            if (path / name).is_file(): questions += lab.load(path / name)['questions']
-        for name in ('adjudication.json','post-adjudication.json'):
-            if not (path/name).is_file(): continue
-            decisions={row['id']:row for row in lab.load(path/name)['decisions']}
-            for question in questions:
-                if question['id'] in decisions:
-                    row=decisions[question['id']]
-                    question['primary_readings']=row['reference_readings']
-                    question['tts_readings']=row['tts_readings']
-                    question['primary_model']=job['settings']['llm_model']
-                    phase='after-3' if row.get('phase')=='after' else 'before-2'
-                    analysis=path/(phase+'-talk-analysis.json')
-                    question['tts_status']='recorded' if row['tts_readings'] else 'not_recorded'
-                    if not row['tts_readings'] and analysis.is_file():
-                        question['tts_readings']=tts_occurrences(self.input_text(path,job),lab.load(analysis),row['surface'])
-                        question['tts_status']='unsupported' if lab.load(analysis).get('supported') is False else 'recalculated' if question['tts_readings'] else 'unmapped'
-                    transcript=path/(phase+'-whisper.json')
-                    question['whisper_recorded']=transcript.is_file()
-                    recognized = lab.load(transcript) if question['whisper_recorded'] else {}
-                    question['whisper_text'] = recognized.get('text', '')
-                    question['asr_provider'] = recognized.get('provider', job['settings'].get('asr_provider', 'local-whisper'))
-                    question['asr_model'] = recognized.get('model', '')
-                    question['votes']=row.get('votes',[]);question['abstentions']=row.get('abstentions',[])
-                    review_path=path/(('post-' if phase=='after-3' else '')+'secondary-review.json')
-                    if review_path.is_file():
-                        review=lab.load(review_path)
-                        providers={p['provider']:p for p in review.get('providers',[])}
-                        for opinion in question.get('opinions',[]):
-                            provider=providers.get(opinion['provider'],{})
-                            opinion['model']=provider.get('model',review.get('configuration',{}).get(opinion['provider'],{}).get('model','未記録'))
-                            opinion['http_status']=provider.get('http_status')
+        original = self.input_text(path, job)
+        questions = confirmation_questions(path, job['settings'], original, lab.load)
         result = {**job, 'current_stage': manifest.get('current_stage', ''),
                   'completed_stages': manifest.get('completed_stages', []), 'questions': questions,
                   'report': str(path / 'report/index.html') if (path / 'report/index.html').is_file() else '',
                   'audio_before': str(path / 'before-2.wav') if (path / 'before-2.wav').is_file() else '',
                   'audio_after': str(path / 'after-3.wav') if (path / 'after-3.wav').is_file() else '',
-                  'original': self.input_text(path, job)}
+                  'original': original}
         if result['status'] == 'running':
             try:
                 with exclusive(self.lock_file(job['settings'])): result['status'] = 'interrupted'
@@ -407,6 +376,45 @@ class Application:
             if (path / 'manifest.json').is_file():
                 try: lab.export_current_history(path)
                 except Exception: pass
+    def synthesize(self, text_file, output, *, raw_voisona=False, play=False):
+        if not text_file or not output:
+            raise ValueError('--text-fileと--outputを指定してください。')
+        if raw_voisona:
+            # 中継用は改行・前後空白を含めて入力を保持する。
+            text = text_file.read_bytes().decode('utf-8-sig')
+            if not text.strip() or len(text) > 4000:
+                raise ValueError('原文は空白以外を含む1～4000文字で指定してください。')
+            output = output.resolve()
+        else:
+            text = normalize_text(text_file.read_text(encoding='utf-8-sig'))
+            if not 1 <= len(text) <= 4000:
+                raise ValueError('原文は1～4000文字です。')
+        if output.exists():
+            raise ValueError('出力先が既に存在します。')
+        if raw_voisona:
+            settings = {**self.settings(), 'tts_engine': 'voisona'}
+            output.parent.mkdir(parents=True, exist_ok=True)
+            with exclusive(self.lock_file(settings)), TemporaryDirectory(dir=output.parent) as temporary:
+                wav = Path(temporary) / 'result.wav'
+                tts_backends.create(settings).synthesize(text, wav)
+                result = {'engine': 'voisona', 'path': str(output), **lab.wav_info(wav)}
+                if os.name == 'nt':
+                    wav.rename(output)
+                else:
+                    os.link(wav, output)
+        else:
+            output.parent.mkdir(parents=True, exist_ok=True)
+            settings = self.settings()
+            with exclusive(self.lock_file(settings)):
+                backend = tts_backends.create(settings)
+                backend.synthesize(text, output.resolve())
+                result = {'engine': settings['tts_engine'], 'path': str(output.resolve()),
+                          **lab.wav_info(output), 'analysis': backend.analyze(text)}
+        if play:
+            import winsound
+            winsound.PlaySound(result['path'], winsound.SND_FILENAME)
+        return result
+
     def audio(self, identifier, phase, play=False):
         path = self.directory(identifier) / ('before-2.wav' if phase == 'before' else 'after-3.wav')
         if not path.is_file(): raise ValueError('この段階の音声はまだ生成されていません。')
@@ -424,14 +432,16 @@ class Application:
         return {'report':str(path / 'report/index.html')}
 
     def dictionary(self):
-        tts_backends.create(self.settings())
-        return {**lab.dictionary_view(tts_backends.dictionary_path(self.settings())), 'engine':self.settings()['tts_engine']}
+        settings = self.settings()
+        tts_backends.create(settings)
+        return {**lab.dictionary_view(tts_backends.dictionary_path(settings)), 'engine': settings['tts_engine']}
 
     def check_dictionary(self, payload):
         entries = payload.get('entries')
         if not entries: raise ValueError('追加する表記と読みを入力してください。')
-        tts_backends.create(self.settings())
-        return lab.dictionary_precheck(tts_backends.dictionary_path(self.settings()), entries)
+        settings = self.settings()
+        tts_backends.create(settings)
+        return lab.dictionary_precheck(tts_backends.dictionary_path(settings), entries)
 
     def add_dictionary(self, payload):
         expected = payload.get('dictionary_sha256', '')
@@ -544,41 +554,8 @@ def main():
 
             serve(args.listen_port, args.upstream_port, ready)
             return 0
-        elif args.command == 'synthesize-voisona':
-            if not args.text_file or not args.output:
-                raise ValueError('--text-fileと--outputを指定してください。')
-            text = args.text_file.read_bytes().decode('utf-8-sig')
-            if not text.strip() or len(text) > 4000:
-                raise ValueError('原文は空白以外を含む1～4000文字で指定してください。')
-            output = args.output.resolve()
-            if output.exists():
-                raise ValueError('出力先が既に存在します。')
-            settings = {**app.settings(), 'tts_engine': 'voisona'}
-            output.parent.mkdir(parents=True, exist_ok=True)
-            with exclusive(app.lock_file(settings)), TemporaryDirectory(dir=output.parent) as temporary:
-                wav = Path(temporary) / 'result.wav'
-                tts_backends.create(settings).synthesize(text, wav)
-                result = {'engine': 'voisona', 'path': str(output), **lab.wav_info(wav)}
-                if os.name == 'nt':
-                    wav.rename(output)
-                else:
-                    os.link(wav, output)
-            if args.play:
-                import winsound
-                winsound.PlaySound(str(output), winsound.SND_FILENAME)
-        elif args.command == 'synthesize':
-            if not args.text_file or not args.output:raise ValueError('--text-fileと--outputを指定してください。')
-            text=normalize_text(args.text_file.read_text(encoding='utf-8-sig'))
-            if not 1<=len(text)<=4000:raise ValueError('原文は1～4000文字です。')
-            if args.output.exists():raise ValueError('出力先が既に存在します。')
-            args.output.parent.mkdir(parents=True,exist_ok=True)
-            settings=app.settings()
-            with exclusive(app.lock_file(settings)):
-                backend=tts_backends.create(settings);backend.synthesize(text,args.output.resolve())
-                result={'engine':settings['tts_engine'],'path':str(args.output.resolve()),**lab.wav_info(args.output),'analysis':backend.analyze(text)}
-            if args.play:
-                import winsound
-                winsound.PlaySound(str(args.output.resolve()),winsound.SND_FILENAME)
+        elif args.command in ('synthesize', 'synthesize-voisona'):
+            result = app.synthesize(args.text_file, args.output, raw_voisona=args.command == 'synthesize-voisona', play=args.play)
         elif args.command == 'transcribe':
             if not args.audio_file:raise ValueError('--audio-fileを指定してください。')
             result = lab.recognizer(app.settings()).transcribe(args.audio_file)
