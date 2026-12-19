@@ -37,7 +37,17 @@
         <ListBox ScrollViewer.HorizontalScrollBarVisibility="Disabled" x:Name="Questions" AutomationProperties.AutomationId="Questions" SelectionChanged="Questions_SelectionChanged" Margin="4" HorizontalContentAlignment="Stretch"><ListBox.ItemTemplate><DataTemplate><StackPanel Margin="4,8"><TextBlock Text="{Binding Label}" TextWrapping="Wrap" FontWeight="SemiBold"/><TextBlock Text="{Binding ProposalLabel}" TextWrapping="Wrap" Margin="0,4"/><StackPanel Orientation="Horizontal"><Button Content="採用" Click="QuickAccept_Click" AutomationProperties.AutomationId="QuickAccept"/><Button Content="不採用" Click="QuickReject_Click" AutomationProperties.AutomationId="QuickReject"/></StackPanel><ContentControl Content="{Binding Audio}" ContentTemplate="{StaticResource CandidateAudio}"/><TextBlock Text="{Binding DecisionState}" TextWrapping="Wrap"/></StackPanel></DataTemplate></ListBox.ItemTemplate></ListBox>
         </DockPanel>
         <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto"><StackPanel Margin="12,0,0,0">
-          <TextBlock Text="原文の文脈" Margin="6,4" FontWeight="SemiBold"/><TextBox x:Name="QuestionContext" IsReadOnly="True" TextWrapping="Wrap" AcceptsReturn="True" MinHeight="65"/>
+          <TextBlock Text="原文の文脈" Margin="6,4" FontWeight="SemiBold"/><TextBox x:Name="QuestionContext" IsReadOnly="True" TextWrapping="Wrap" AcceptsReturn="True" MinHeight="65"
+                   IsInactiveSelectionHighlightEnabled="True" ToolTip="対象語を含む範囲を選択し、右クリックまたは Shift+F10 から登録語句に指定できます。">
+            <TextBox.ContextMenu>
+              <ContextMenu>
+                <MenuItem Header="選択範囲を登録語句に使用" AutomationProperties.AutomationId="UseSelectedPhrase" Click="UseSelectedPhrase_Click"/>
+                <Separator/>
+                <MenuItem Header="コピー" Command="ApplicationCommands.Copy" CommandTarget="{Binding PlacementTarget, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                <MenuItem Header="すべて選択" Command="ApplicationCommands.SelectAll" CommandTarget="{Binding PlacementTarget, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+              </ContextMenu>
+            </TextBox.ContextMenu>
+          </TextBox>
           <TextBlock Text="モデルの意見" Margin="6,8,6,0" FontWeight="SemiBold"/><TextBox x:Name="Opinions" IsReadOnly="True" TextWrapping="Wrap" AcceptsReturn="True" MinHeight="85"/>
           <TextBlock Text="判断" Margin="6,8,6,0"/><ComboBox x:Name="Decision" AutomationProperties.AutomationId="Decision" SelectedIndex="0"><ComboBoxItem Content="未回答"/><ComboBoxItem Content="採用する"/><ComboBoxItem Content="登録しない"/></ComboBox>
           <TextBlock Text="対象語の読み" Margin="6,8,6,0"/><ComboBox x:Name="ChosenReading" AutomationProperties.AutomationId="ChosenReading" IsEditable="True"/>

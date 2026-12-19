@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO;
 using System.Media;
+using System.Text;
 using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
@@ -250,6 +251,31 @@ public partial class MainWindow : Window
     }
     async void QuickAccept_Click(object sender,RoutedEventArgs e)=>await Safe(()=>QuickDecision(sender,true));
     async void QuickReject_Click(object sender,RoutedEventArgs e)=>await Safe(()=>QuickDecision(sender,false));
+
+    void UseSelectedPhrase_Click(object sender, RoutedEventArgs e)
+    {
+        if (busy || savingAnswer || Questions.SelectedItem is not QuestionRow question) return;
+        var phrase = QuestionContext.SelectedText.Trim();
+        var target = Text(question.Data["surface"]);
+        if (phrase.Length == 0 || target.Length == 0 || !phrase.Contains(target, StringComparison.Ordinal))
+        {
+            StatusText.Text = $"対象語「{target}」を含む範囲を選択してください。";
+            return;
+        }
+        if (phrase.EnumerateRunes().Count() > 80 || phrase.Any(c => char.IsWhiteSpace(c) || "[]\"=,".Contains(c))
+            || !Text(current?["original"]).Contains(phrase, StringComparison.Ordinal))
+        {
+            StatusText.Text = "原文内の80文字以内の語句を、改行・空白・辞書の区切り文字を含めずに選択してください。";
+            return;
+        }
+        var start = QuestionContext.SelectionStart + QuestionContext.SelectedText.IndexOf(phrase, StringComparison.Ordinal);
+        QuestionContext.Select(start, phrase.Length);
+        RegistrationSurface.Text = phrase;
+        Decision.SelectedIndex = 1;
+        RegistrationReading.Focus();
+        RegistrationReading.SelectAll();
+        StatusText.Text = $"「{phrase}」を指定しました。語句全体の読みを確認して回答を保存してください。";
+    }
 
     void Questions_SelectionChanged(object sender,SelectionChangedEventArgs e)
     {

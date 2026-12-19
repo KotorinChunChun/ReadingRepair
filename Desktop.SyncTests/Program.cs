@@ -95,6 +95,20 @@ internal static class Program
         var initialize=(Task)typeof(MainWindow).GetMethod("InitializeBackend",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(window,null)!;
         await initialize;
         CheckQuestion(window);
+        var context = (TextBox)window.FindName("QuestionContext");
+        var phrase = (TextBox)window.FindName("RegistrationSurface");
+        var useSelection = (MenuItem)context.ContextMenu.Items[0];
+        context.Select(0, 2);
+        useSelection.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        Check(phrase.Text == "", "対象語を含まない選択を拒否");
+        context.SelectAll();
+        useSelection.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        Check(phrase.Text == "舞台の上手" && context.SelectedText == phrase.Text
+              && context.IsInactiveSelectionHighlightEnabled, "登録する語句を原文から指定して強調");
+        context.Text = "改行\r\n上手";
+        context.SelectAll();
+        useSelection.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        Check(phrase.Text == "舞台の上手", "不正な再選択で手入力を消さない");
         var grid=(DataGrid)window.FindName("DictionaryGrid");
         var surface=(TextBox)window.FindName("DictionarySurface");var reading=(TextBox)window.FindName("DictionaryReading");
         var add=(Button)window.FindName("AddDictionaryButton");
