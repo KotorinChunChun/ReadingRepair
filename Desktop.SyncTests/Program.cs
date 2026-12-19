@@ -49,6 +49,9 @@ internal static class Program
     {
         var job = await Cli("create", new JsonObject { ["text"] = "舞台の上手", ["mode"] = "verify" });
         var folder = Path.Combine(TestRoot, "runs", job["id"]!.ToString());
+        await File.WriteAllTextAsync(Path.Combine(folder, "known-readings.json"), """{"table":{"rows":[]},"words":[]}""");
+        await File.WriteAllBytesAsync(Path.Combine(folder, "before-2.wav"),
+            Convert.FromBase64String("UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQIAAAABAA=="));
         var question = new JsonObject
         {
             ["id"] = "sample", ["surface"] = "上手", ["context"] = "舞台の上手",
@@ -72,7 +75,7 @@ internal static class Program
     static void CheckQuestion(MainWindow window)
     {
         var questions = (ListBox)window.FindName("Questions");
-        Check(questions.SelectedItem is QuestionRow { Audio: { Surface: "上手", HasBefore: false, HasAfter: false } },
+        Check(questions.SelectedItem is QuestionRow { Audio: { Surface: "上手", HasBefore: true, HasAfter: false } },
             "旧履歴で未生成の音声は再生不可");
         var opinions = ((TextBox)window.FindName("Opinions")).Text;
         Check(questions.SelectedItem is QuestionRow { ProposedReading: "カミテ", DecisionState: "採用済み：カミテ" },
@@ -146,8 +149,16 @@ internal static class Program
         Check(Encoding.UTF8.GetByteCount(changed)==bytes.Length,"同サイズの変更を用意");
         await File.WriteAllTextAsync(dictionary,changed,new UTF8Encoding(false));File.SetLastWriteTimeUtc(dictionary,stamp);
         await Until(()=>grid.Items.Cast<object>().Any(row=>row.GetType().GetProperty("Reading")!.GetValue(row)?.ToString()=="ヘイブン"),"サイズ・日時が同じ変更もSHAで検知");
+        var regenerate = (Button)window.FindName("RegenerateButton");
+        Check(regenerate.Visibility == Visibility.Collapsed, "原文に無関係な辞書変更では再生成を案内しない");
+        await Add("舞台の上手", "ブタイノカミテ");
+        await Until(() => regenerate.Visibility == Visibility.Visible, "関連語のCLI追加後に再生成を案内");
+        Check(((Button)window.FindName("TestPlaybackButton")).Content.ToString() == "更新前を再生", "更新前の試聴を明示");
+        regenerate.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Until(() => regenerate.IsEnabled && ((TextBlock)window.FindName("StatusText")).Text.Contains("再生成できませんでした"),
+            "模擬TTSの接続失敗後に再試行できる");
         window.Close();await Add("拡張子","カクチョウシ");await Task.Delay(2500);
-        Check(grid.Items.Count==3,"終了後に一覧を更新しない");
+        Check(grid.Items.Count==4,"終了後に一覧を更新しない");
         Console.WriteLine(new JsonObject {["complete"]=true,["assertions"]=assertions,["externalCli"]=true,["actualWpfTree"]=true,["nativeDictionaryModified"]=false}.ToJsonString());
     }
     [STAThread]

@@ -64,13 +64,17 @@ public partial class MainWindow : Window
         dictionaryTimer.Tick+=async (_,_)=>
         {
             if(busy || !IsReady)return;
-            try {await dictionaryRefresh.RefreshAsync();}
+            try
+            {
+                if (await dictionaryRefresh.RefreshAsync()) await RefreshAudioState();
+            }
             catch(Exception error) { DictionarySummary.ToolTip="辞書の自動更新を再試行します。"+error.Message; }
         };
         Closed+=(_,_)=>{dictionaryTimer.Stop();dictionaryRefresh.Dispose();};
 
         Closing += (_,e) =>
         {
+            if (regenerating) { e.Cancel = true; StatusText.Text = "試聴用音声の生成後に閉じてください。"; return; }
             if(busy) { e.Cancel=true; _=Safe(RequestStop);StatusText.Text="停止を要求しました。処理の停止後に終了してください。"; }
             else StopPlayback();
         };
@@ -87,7 +91,8 @@ public partial class MainWindow : Window
     void Busy(bool value)
     {
         busy=value;Progress.IsIndeterminate=value;RepairButton.IsEnabled=!value;VerifyButton.IsEnabled=!value;
-        StopButton.IsEnabled=value;SaveSettingsButton.IsEnabled=!value;HistoryGrid.IsEnabled=!value;
+        RegenerateButton.IsEnabled = !value;
+        StopButton.IsEnabled=value && !regenerating;SaveSettingsButton.IsEnabled=!value;HistoryGrid.IsEnabled=!value;
         ResumeButton.IsEnabled=!value && currentId!=null && Text(current?["status"])!="completed";
         CheckDictionaryButton.IsEnabled=!value;
         DictionarySurface.IsEnabled=!value;DictionaryReading.IsEnabled=!value;
@@ -156,6 +161,7 @@ public partial class MainWindow : Window
         CandidateChecks.ItemsSource=CheckRows(current["dictionary_precheck"]);
         ProgressLog.Text=Text(current["progress"]?["text"]);ProgressLog.ScrollToEnd();
         if(Tabs.SelectedItem==LlmTab)await ReloadLlmLogs();
+        await RefreshAudioState();
         if(!busy) Busy(false);
     }
     JsonArray KnownReadings()
@@ -211,7 +217,7 @@ public partial class MainWindow : Window
     }
     async Task RequestStop()
     {
-        if(currentId==null || !busy)return;
+        if(currentId==null || !busy || regenerating)return;
         await backend.Call("stop",job:currentId);StopButton.IsEnabled=false;
         StatusText.Text="停止要求済み。現在の処理の終了後に停止します。";
     }
@@ -336,7 +342,10 @@ public partial class MainWindow : Window
         if(DictionaryChecks!=null)DictionaryChecks.ItemsSource=null;
     }
     void DictionaryCandidate_Changed(object sender,TextChangedEventArgs e)=>InvalidateDictionaryCheck();
-    async Task ReloadDictionary()=>await dictionaryRefresh.RefreshAsync(force:true);
+    async Task ReloadDictionary()
+    {
+        if (await dictionaryRefresh.RefreshAsync(force:true)) await RefreshAudioState();
+    }
     void ApplyDictionary(JsonNode data)
     {
         InvalidateDictionaryCheck();
@@ -367,7 +376,9 @@ public partial class MainWindow : Window
         {
             var result=await backend.Call("add-dictionary",request);await ReloadDictionary();
             DictionaryChecks.ItemsSource=CheckRows(result["precheck"]);
-            StatusText.Text=Text(result["status"]) switch {"registered"=>"ユーザー辞書へ追加しました。","already_registered"=>"同じ表記と読みが登録済みです。","dictionary_changed"=>"辞書が変更されました。候補を再確認してください。",_=>"読みが競合しています。追加していません。"};
+            var registered = RegenerateButton.Visibility == Visibility.Visible
+                ? "ユーザー辞書へ追加しました。選択中の履歴の音声は更新前です。" : "ユーザー辞書へ追加しました。";
+            StatusText.Text=Text(result["status"]) switch {"registered"=>registered,"already_registered"=>"同じ表記と読みが登録済みです。","dictionary_changed"=>"辞書が変更されました。候補を再確認してください。",_=>"読みが競合しています。追加していません。"};
         }
         finally {Busy(false);}
     });
@@ -410,6 +421,78 @@ public partial class MainWindow : Window
         var path=Text(current?["report"]);if(!File.Exists(path))throw new InvalidOperationException("履歴から記録のある実行を選択してください。");
         Process.Start(new ProcessStartInfo(path){UseShellExecute=true});return Task.CompletedTask;
     });
+    int audioStateRequest;
+    bool regenerating;
+    string? replayPath;
+
+    void DisplayAudioState(JsonNode? result)
+    {
+        var stale = Text(result?["state"]) == "stale";
+        replayPath = Text(result?["path"]);
+        if (stale)
+        {
+            var original = Text(current?["original"]).ReplaceLineEndings(" ");
+            var excerpt = string.Concat(original.EnumerateRunes().Take(36).Select(rune => rune.ToString()));
+            var info = $"選択した履歴「{excerpt}」を最新の辞書で音声化します。評価用音声を保持します。";
+            RegenerateButton.ToolTip = info;
+            DictionaryRegenerate.ToolTip = info;
+        }
+        RegenerateButton.Visibility = stale ? Visibility.Visible : Visibility.Collapsed;
+        TestPlaybackButton.ToolTip = stale ? "辞書が変更される前に生成した音声を再生します。"
+            : File.Exists(replayPath) ? "最新辞書で作った試聴用音声を再生します。"
+            : "選択した実行の生成済み音声を再生します。登録後の音声を優先します。";
+        TestPlaybackButton.Content = stale ? "更新前を再生" : File.Exists(replayPath) ? "再生成音声を再生" : "テスト再生";
+        if (stale) StatusText.Text = "辞書更新済み・音声は更新前です。";
+    }
+
+    async Task RefreshAudioState()
+    {
+        var request = ++audioStateRequest;
+        var job = currentId;
+        DisplayAudioState(null);
+        if (job == null || Text(current?["id"]) != job || TestAudioKey() == null || regenerating) return;
+        try
+        {
+            var result = await backend.Call("audio-state", job: job);
+            if (request == audioStateRequest && currentId == job) DisplayAudioState(result);
+        }
+        catch (Exception error)
+        {
+            if (request == audioStateRequest && currentId == job)
+                StatusText.Text = "辞書と音声の更新状況を確認できません。 " + error.Message;
+        }
+    }
+
+    async void Regenerate_Click(object sender, RoutedEventArgs e)
+    {
+        if (busy || currentId == null || Text(current?["id"]) != currentId) return;
+        var job = currentId;
+        audioStateRequest++;
+        regenerating = true;
+        Busy(true);
+        StopPlayback();
+        StatusText.Text = "選択した履歴の原文を最新辞書で音声化しています。";
+        try
+        {
+            var result = await backend.Call("regenerate", job: job);
+            if (job != currentId) return;
+            DisplayAudioState(result);
+            if (result["generated"]?.GetValue<bool>() == true) Tabs.SelectedIndex = 0;
+            StatusText.Text = result["generated"]?.GetValue<bool>() == true
+                ? "試聴用音声を再生成しました。履歴の評価は元の音声に対する結果です。"
+                : "辞書の状態が変わりました。対象の履歴と辞書を確認してください。";
+        }
+        catch (Exception error)
+        {
+            StatusText.Text = "再生成できませんでした。元の音声を保持しています。 " + error.Message;
+        }
+        finally
+        {
+            regenerating = false;
+            Busy(false);
+        }
+    }
+
     int playbackRequest;
     void StopPlayback()
     {
@@ -458,8 +541,20 @@ public partial class MainWindow : Window
     string? TestAudioKey()=>File.Exists(Text(current?["audio_after"])) ? "audio_after" : File.Exists(Text(current?["audio_before"])) ? "audio_before" : null;
     void TestPlayback_Click(object sender,RoutedEventArgs e)=>_=Safe(()=>
     {
+        if (File.Exists(replayPath))
+        {
+            StopPlayback();
+            player.SoundLocation = replayPath;
+            player.Play();
+            StatusText.Text = RegenerateButton.Visibility == Visibility.Visible
+                ? "辞書更新前の試聴用音声を再生しています。" : "再生成した試聴用音声を再生しています。";
+            return Task.CompletedTask;
+        }
         var key=TestAudioKey() ?? throw new InvalidOperationException("音声の生成後にテスト再生できます。");
-        Play(key);return Task.CompletedTask;
+        Play(key);
+        if (RegenerateButton.Visibility == Visibility.Visible)
+            StatusText.Text = "辞書更新前の音声を再生しています。";
+        return Task.CompletedTask;
     });
     void PlayBefore_Click(object sender,RoutedEventArgs e)=>_=Safe(()=>{Play("audio_before");return Task.CompletedTask;});
     void PlayAfter_Click(object sender,RoutedEventArgs e)=>_=Safe(()=>{Play("audio_after");return Task.CompletedTask;});

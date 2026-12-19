@@ -1,6 +1,6 @@
 #requires -Version 7.0
 param(
-    [Parameter(Position=0)][ValidateSet('doctor','settings','save-settings','create','execute','status','history','answer','stop','audio','export','dictionary','check-dictionary','add-dictionary','log','llm-log','engines','synthesize','transcribe','version','sync-dictionary-git', 'synthesize-voisona', 'serve-voisona')][string]$Command='doctor',
+    [Parameter(Position=0)][ValidateSet('doctor','settings','save-settings','create','execute','status','history','answer','stop','audio','audio-state','regenerate','export','dictionary','check-dictionary','add-dictionary','log','llm-log','engines','synthesize','transcribe','version','sync-dictionary-git', 'synthesize-voisona', 'serve-voisona')][string]$Command='doctor',
     [ValidateRange(1024,65535)][int]$ListenPort=32766,
     [ValidateRange(1,65535)][int]$UpstreamPort=32767,
     [string]$Job,
@@ -27,7 +27,7 @@ if($Build){
         if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
     }
 }
-if($Command -in @('execute','status','answer','stop','audio','export','log','llm-log') -and !$Job){throw '実行IDを-Jobで指定してください。'}
+if($Command -in @('execute','status','answer','stop','audio','audio-state','regenerate','export','log','llm-log') -and !$Job){throw '実行IDを-Jobで指定してください。'}
 $bundled=Join-Path $PSScriptRoot 'backend/ReadingRepair.Backend.exe'
 if(Test-Path -LiteralPath $bundled){$Python=$bundled;$arguments=@($Command)}
 else {

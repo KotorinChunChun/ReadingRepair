@@ -40,6 +40,55 @@ class HttpTests(unittest.TestCase):
         self.env=self.root/'tts.env';self.env.write_text(f'TTS_URL=http://127.0.0.1:{self.server.server.server_port}/tts\nTTS_API_KEY=test-secret-not-in-logs\nTTS_BODY_JSON={{"input":"{{text}}","voice":"{{voice}}","response_format":"wav"}}\n',encoding='utf-8')
         self.settings={'tts_engine':'http-wav','tts_env':str(self.env),'voice':'test','voice_version':'1','api_dictionary_file':str(self.root/'dictionary.json')}
         self.backend=tts_backends.create(self.settings)
+    def test_replay_tracks_relevant_changes_without_overwriting_evaluation(self):
+        app = Application(self.root, self.root / 'settings.json')
+        app.save_settings({**self.settings, 'runs_root': str(self.root / 'runs')})
+        text = '舞台の上手から登場。'
+        job = app.create({'text': text})['id']
+        folder = app.directory(job)
+        original = folder / 'before-2.wav'
+        self.backend.synthesize(text, original)
+        self.assertEqual(app.replay(job)['state'], 'unknown')
+        lab.save(folder / 'known-readings.json', lab.dictionary_snapshot(self.backend.path, text))
+        saved = {f: f.read_bytes() for f in folder.iterdir() if f.is_file()}
+        for word, reading, state in [('別件', 'ベッケン', 'current'), ('舞台の上手', 'ブタイノカミテ', 'stale')]:
+            entries = [{'surface': word, 'reading': reading}]
+            checked = app.check_dictionary({'entries': entries})
+            app.add_dictionary({'entries': entries, 'dictionary_sha256': checked['dictionary_sha256']})
+            self.assertEqual(app.replay(job)['state'], state)
+        self.assertEqual(len(self.server.requests), 1)
+        self.server.code = 503
+        with self.assertRaises(RuntimeError):
+            app.replay(job, generate=True)
+        self.assertEqual(app.replay(job)['state'], 'stale')
+        self.server.code = 200
+        command = [sys.executable, '-X', 'utf8', str(Path(__file__).with_name('application.py')),
+                   'regenerate', '--job', job, '--settings', str(app.settings_file)]
+        response = subprocess.run(command, capture_output=True, encoding='utf-8', check=True)
+        result = json.loads(response.stdout)['result']
+        self.assertTrue(result['generated'])
+        self.assertEqual(self.server.requests[-1][0]['input'], 'ブタイノカミテから登場。')
+        self.assertTrue(Path(result['path']).is_file())
+        self.assertEqual(app.replay(job)['state'], 'current')
+        self.assertEqual(app.replay(job, generate=True)['path'], result['path'])
+        self.assertEqual(len(self.server.requests), 3)
+        self.assertTrue(all(f.read_bytes() == data for f, data in saved.items()))
+        app.save_settings({'api_dictionary_file': str(self.root / 'different.json')})
+        self.assertEqual(app.replay(job, generate=True)['state'], 'other_dictionary')
+
+    def test_replay_compares_native_accent_and_after_snapshot(self):
+        app = Application(self.root, self.root / 'settings.json')
+        dictionary = self.root / 'native.dic'
+        app.save_settings({'dictionary_file': str(dictionary), 'runs_root': str(self.root / 'runs')})
+        job = app.create({'text': 'HTTPの説明'})['id']
+        folder = app.directory(job)
+        (folder / 'after-3.wav').write_bytes(b'fixture')
+        dictionary.write_text('ＨＴＴＰ [エイチティーティーピー] ACCENT="1"\n', encoding='utf-8')
+        lab.save(folder / 'registered-readings.json', lab.dictionary_snapshot(dictionary, 'HTTPの説明'))
+        self.assertEqual(app.replay(job)['state'], 'current')
+        dictionary.write_text('ＨＴＴＰ [エイチティーティーピー] ACCENT="2"\n', encoding='utf-8')
+        self.assertEqual(app.replay(job)['state'], 'stale')
+
     def test_http_dictionary_applies_longest_phrase_once_and_returns_real_wav(self):
         before=self.root/'before.wav';self.backend.synthesize('舞台の上手。上手。',before)
         self.backend.register(self.root/'run','舞台の上手。上手。',[{'surface':'舞台の上手','reading':'ブタイノカミテ'},{'surface':'上手','reading':'ジョーズ'}])
