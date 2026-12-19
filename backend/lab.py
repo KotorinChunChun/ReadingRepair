@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+from collections.abc import Callable
 import dataclasses
 import hashlib
 import json
@@ -96,41 +97,45 @@ def reference_checked(original: str, result):
     return {"reading": reading, "words": cleaned}
 
 
-def dictionary_snapshot(dictionary_file, original):
-    raw = dictionary_file.read_bytes()
-    if dictionary_file.suffix.lower() == '.json':
-        value = json.loads(raw.decode('utf-8-sig'))
-        if value.get('format') != 'readingrepair.dictionary.v1' or not isinstance(value.get('entries'),list): raise ValueError('ReadingRepairのAPI用辞書形式が不正です。')
-        rows, hints, seen = [], [], set()
-        for entry in value['entries']:
-            surface, reading = entry['surface'], kana(entry['reading'])
-            if not isinstance(surface,str) or not surface or len(surface)>80: raise ValueError('辞書の表記が不正です。')
-            rows.append([len(rows)+1,surface,reading,None])
-            match=re.search(re.escape(width_key(surface)),width_key(original))
-            if match and width_key(surface) not in seen:
-                hints.append({'surface':original[match.start():match.end()],'reading':reading});seen.add(width_key(surface))
-        table={'columns':['優先順位','表記','読み','アクセント核'],'rows':rows}
-        hints=[{'surface':m['surface'],'reading':m['reading']} for m in ReadingInput(original,table).applied]
-        return {'table':table,'dictionary_sha256':hashlib.sha256(raw).hexdigest(),'words':list({(w['surface'],w['reading']):w for w in hints}.values())}
-    rows, hints = [], []
-    seen = set()
-    for line in raw.decode("utf-8-sig").splitlines():
-        if not line.strip() or line.lstrip().startswith("#"):
+def _api_dictionary_rows(text):
+    value = json.loads(text)
+    if value.get('format') != 'readingrepair.dictionary.v1' or not isinstance(value.get('entries'), list):
+        raise ValueError('ReadingRepairのAPI用辞書形式が不正です。')
+    rows = []
+    for entry in value['entries']:
+        surface, reading = entry['surface'], kana(entry['reading'])
+        if not isinstance(surface, str) or not surface or len(surface) > 80:
+            raise ValueError('辞書の表記が不正です。')
+        rows.append([len(rows) + 1, surface, reading, None])
+    return rows
+
+
+def _native_dictionary_rows(text):
+    rows = []
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith('#'):
             continue
         match = re.fullmatch(r"(.+?) \[([^\]]+)\](?:\s+(.*))?", line)
         if not match:
             raise ValueError("ユーザー辞書の形式を確認できません。全件テーブルの生成を中止します。")
         surface, reading = match[1], match[2]
-        normalized = kana(reading)
+        kana(reading)  # 検証後も一覧には元の表記を残す。
         accent = re.search(r'\bACCENT="(\d+)"', match[3] or "")
         rows.append([len(rows) + 1, surface, reading, int(accent[1]) if accent else None])
-        match_original = re.search(re.escape(width_key(surface)), width_key(original))
-        if match_original and width_key(surface) not in seen:
-            hints.append({"surface": original[match_original.start():match_original.end()], "reading": normalized})
-            seen.add(width_key(surface))
-    table={"columns": ["優先順位", "表記", "読み", "アクセント核"], "rows": rows}
-    hints=[{'surface':m['surface'],'reading':m['reading']} for m in ReadingInput(original,table).applied]
-    return {'table':table,'dictionary_sha256':hashlib.sha256(raw).hexdigest(),'words':list({(w['surface'],w['reading']):w for w in hints}.values())}
+    return rows
+
+
+def dictionary_snapshot(dictionary_file, original):
+    raw = dictionary_file.read_bytes()
+    text = raw.decode('utf-8-sig')
+    rows = _api_dictionary_rows(text) if dictionary_file.suffix.lower() == '.json' else _native_dictionary_rows(text)
+    table = {'columns': ['優先順位', '表記', '読み', 'アクセント核'], 'rows': rows}
+    # 長い語句の優先や表記幅はLLM入力を作る処理と同じ規則で判定する。
+    words = {}
+    for match in ReadingInput(original, table).applied:
+        surface, reading = match['surface'], match['reading']
+        words[surface, reading] = {'surface': surface, 'reading': reading}
+    return {'table': table, 'dictionary_sha256': hashlib.sha256(raw).hexdigest(), 'words': list(words.values())}
 
 
 def existing_reading_hints(dictionary_file, original):
@@ -613,6 +618,69 @@ def register_entries(run_dir, dictionary_file, original, entries):
     return {'method': 'UIA + SendMessageTimeout', 'entries': collected, 'journals': journals}
 
 
+@dataclasses.dataclass
+class _RunStages:
+    """再開用の完了記録と進捗通知を一か所で扱う。"""
+    folder: Path
+    manifest: dict
+    redact: Callable[[str], str] | None
+
+    def _start(self, name):
+        self.manifest.update(status='running', current_stage=name)
+        save(self.folder / 'manifest.json', self.manifest)
+        progress_log.emit(self.folder, name, 'started', redact=self.redact)
+        return time.monotonic()
+
+    def _complete(self, name, started, *related):
+        durations = self.manifest.setdefault('duration_seconds', {})
+        durations[name] = round(time.monotonic() - started, 3)
+        completed = self.manifest['completed_stages']
+        for key in (name, *related):
+            if key not in completed:
+                completed.append(key)
+        save(self.folder / 'manifest.json', self.manifest)
+        progress_log.emit(self.folder, name, 'completed', redact=self.redact)
+
+    def run(self, name, action):
+        check_cancel()
+        filename = name + '.json'
+        if name in self.manifest['completed_stages']:
+            value = load(self.folder / filename)
+            progress_log.emit(self.folder, name, 'reused', redact=self.redact)
+        else:
+            started = self._start(name)
+            value = action()
+            versioned_save(self.folder, filename, value)
+            self._complete(name, started)
+        progress_log.result(self.folder, name, value, self.redact)
+        return value
+
+    def review(self, prefix, action):
+        # 判断は利用者の回答を毎回反映する。照会結果の再利用はadjudicateが決める。
+        check_cancel()
+        name = prefix + 'secondary-review'
+        decision = prefix + 'adjudication'
+        started = self._start(name)
+        value = action()
+        self._complete(name, started, decision)
+        progress_log.result(self.folder, name, load(self.folder / (name + '.json')), self.redact)
+        progress_log.result(self.folder, decision, value, self.redact)
+        check_cancel()
+        return value
+
+
+def _readings_changed(reference, adopted):
+    readings = {}
+    for word in reference['words']:
+        readings.setdefault(word['surface'], set()).add(word['reading'])
+    return any(readings.get(item['surface']) != {item['reading']} for item in adopted)
+
+
+def _compare(llm, name, text, reference, transcript):
+    payload = {'original': text, 'reference_1': reference, 'whisper_transcript': transcript['text']}
+    return comparison_checked(text, reference, llm.ask(name, COMPARE_INSTRUCTION, payload))
+
+
 def run(args):
     run_dir = args.run_dir.resolve()
     text = args.text_file.read_text(encoding="utf-8-sig").strip()
@@ -657,43 +725,9 @@ def run(args):
         f'{"保存済みの工程から再開" if args.resume else "変換を開始"}。原文{len(text)}文字、一次LLM={args.llm_model}、ボイス={args.voice} {args.voice_version}。',redact)
     for row in user_readings: progress_log.emit(run_dir,'run',message=f'利用者が指定した正しい読み：{row["surface"]}＝{row["reading"]}',redact=redact)
 
-    def stage(name, action):
-        check_cancel()
-        output = run_dir / (name + ".json")
-        if name in manifest["completed_stages"]:
-            value=load(output)
-            progress_log.emit(run_dir,name,'reused',redact=redact)
-            progress_log.result(run_dir,name,value,redact)
-            return value
-        manifest.update(status="running", current_stage=name)
-        save(manifest_path, manifest)
-        progress_log.emit(run_dir,name,'started',redact=redact)
-        started = time.monotonic()
-        value = action()
-        versioned_save(run_dir, name + '.json', value)
-        manifest["completed_stages"].append(name)
-        manifest.setdefault("duration_seconds", {})[name] = round(time.monotonic() - started, 3)
-        save(manifest_path, manifest)
-        progress_log.emit(run_dir,name,'completed',redact=redact)
-        progress_log.result(run_dir,name,value,redact)
-        return value
-
-    def review_stage(prefix, action):
-        check_cancel()
-        name = prefix + 'secondary-review'
-        manifest.update(status='running', current_stage=name)
-        save(manifest_path, manifest)
-        progress_log.emit(run_dir,name,'started',redact=redact)
-        started = time.monotonic(); value = action()
-        manifest.setdefault('duration_seconds', {})[name] = round(time.monotonic()-started,3)
-        for completed in (name, prefix + 'adjudication'):
-            if completed not in manifest['completed_stages']: manifest['completed_stages'].append(completed)
-        save(manifest_path, manifest)
-        progress_log.emit(run_dir,name,'completed',redact=redact)
-        progress_log.result(run_dir,name,load(run_dir/(name+'.json')),redact)
-        progress_log.result(run_dir,prefix+'adjudication',value,redact)
-        check_cancel()
-        return value
+    stages = _RunStages(run_dir, manifest, redact)
+    stage = stages.run
+    review_stage = stages.review
 
     try:
         talk = tts_backends.create(args, TalkApi)
@@ -729,13 +763,18 @@ def run(args):
                     asr = recognizer(args)
                 return asr.transcribe(wav)
             transcript = stage(label + "-whisper", recognize)
-            return stage(comparison_name, lambda: comparison_checked(text, reference, llm.ask(comparison_name, COMPARE_INSTRUCTION,
-                            {"original": text, "reference_1": reference, "whisper_transcript": transcript["text"]})))
+            return stage(comparison_name, lambda: _compare(llm, comparison_name, text, reference, transcript))
+
+        def regrade(name, phase, previous, basis, changed):
+            def compare():
+                if not changed:
+                    return previous
+                transcript = load(run_dir / (phase + '-whisper.json'))
+                return _compare(llm, name, text, basis, transcript)
+            return stage(name, compare)
 
         preliminary_before = measurement("before-2", "comparison-1-2")
         adjudication = review_stage('', lambda: adjudicate(run_dir, text, reference, preliminary_before, load(run_dir / 'before-2-talk-analysis.json'), hints, args))
-        for name in ('secondary-review', 'adjudication'):
-            if name not in manifest['completed_stages']: manifest['completed_stages'].append(name)
         if adjudication['questions']:
             manifest.update(status='pending_confirmation', current_stage='adjudication')
             save(manifest_path, manifest)
@@ -751,7 +790,7 @@ def run(args):
             manifest['completed_stages'] = [s for s in manifest['completed_stages'] if s not in ('reference-adopted', 'comparison-adopted-before', 'registration-plan')]
         manifest['decision_basis_sha256'] = basis
         save(manifest_path, manifest)
-        changed = any({w['reading'] for w in reference['words'] if w['surface'] == a['surface']} != {a['reading']} for a in adopted)
+        changed = _readings_changed(reference, adopted)
         def effective():
             if not changed: return reference
             result = reference_checked(text, llm.ask('reference-adopted', REFERENCE_INSTRUCTION + '\naccepted_readingsはこの実行で採用した読みです。原文の該当語はこの読みを使用し、全文の読みも合わせてください。語句で指定した場合は語句全体をwordsへ含め、その語句内にしか現れない短語を別の評価単位として重複させないでください。',
@@ -759,8 +798,7 @@ def run(args):
             validate_known_readings(result, adopted)
             return scoped_reference(text, result, adopted)
         effective_reference = stage('reference-adopted', effective)
-        before = stage('comparison-adopted-before', lambda: preliminary_before if not changed else comparison_checked(text, effective_reference, llm.ask('comparison-adopted-before', COMPARE_INSTRUCTION,
-                            {'original': text, 'reference_1': effective_reference, 'whisper_transcript': load(run_dir / 'before-2-whisper.json')['text']})))
+        before = regrade('comparison-adopted-before', 'before-2', preliminary_before, effective_reference, changed)
         approved = {'errors': [{'surface': d['registration']['surface'], 'expected_reading': d['registration']['reading'],
                                 'observed_reading': (d['tts_readings'] or [''])[0], 'evidence': d['reason']}
                                for d in adjudication['decisions'] if d['needs_registration']]}
@@ -791,10 +829,8 @@ def run(args):
         reference = effective_reference
         after = measurement("after-3", "comparison-1-3")
         post_adjudication = review_stage('post-', lambda: adjudicate(run_dir, text, reference, after, load(run_dir / 'after-3-talk-analysis.json'), after_dictionary, args, 'after', adjudication['decisions']))
-        for name in ('post-secondary-review', 'post-adjudication'):
-            if name not in manifest['completed_stages']: manifest['completed_stages'].append(name)
         final_adopted = adopted_readings(post_adjudication['decisions'])
-        final_changed = any({w['reading'] for w in reference['words'] if w['surface'] == a['surface']} != {a['reading']} for a in final_adopted)
+        final_changed = _readings_changed(reference, final_adopted)
         final_basis = hashlib.sha256(json.dumps(final_adopted, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
         if manifest.get('final_basis_sha256') != final_basis:
             manifest['completed_stages'] = [s for s in manifest['completed_stages'] if s not in ('reference-final', 'comparison-final-before', 'comparison-final-after')]
@@ -807,10 +843,8 @@ def run(args):
             validate_known_readings(value, final_adopted)
             return value
         reference = stage('reference-final', final_reference)
-        before = stage('comparison-final-before', lambda: before if not final_changed else comparison_checked(text, reference, llm.ask('comparison-final-before', COMPARE_INSTRUCTION,
-            {'original': text, 'reference_1': reference, 'whisper_transcript': load(run_dir / 'before-2-whisper.json')['text']})))
-        after = stage('comparison-final-after', lambda: after if not final_changed else comparison_checked(text, reference, llm.ask('comparison-final-after', COMPARE_INSTRUCTION,
-            {'original': text, 'reference_1': reference, 'whisper_transcript': load(run_dir / 'after-3-whisper.json')['text']})))
+        before = regrade('comparison-final-before', 'before-2', before, reference, final_changed)
+        after = regrade('comparison-final-after', 'after-3', after, reference, final_changed)
         summary = {"format": FORMAT, "assumption": manifest["assumption"], "settings": settings,
                    "before": {"llm_score": before["llm_score"], "metrics": before["metrics"], "errors": before["errors"]},
                    "after": {"llm_score": after["llm_score"], "metrics": after["metrics"], "errors": after["errors"]},

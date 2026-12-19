@@ -302,24 +302,30 @@ class Application:
                                'message':'辞書Git同期に失敗しました。登録済み内容は保持します。'}
                 state['receipt'] = receipt
                 if receipt['status'] != 'disabled':
-                    folder = state['record']
                     try:
-                        if folder is None:
-                            folder = Path(settings['runs_root']).resolve() / ('dictionary-git-sync-' + uuid.uuid4().hex)
-                        lab.save(folder / 'dictionary-git-sync.json', receipt)
-                        if job_id:
-                            saved = lab.load(folder / 'app-job.json')
-                            saved['dictionary_git_sync'] = receipt
-                            lab.save(folder / 'app-job.json', saved)
-                        message = '辞書Git同期：' + receipt.get('message', receipt['status'])
-                        if receipt.get('commit'): message += ' コミット=' + receipt['commit']
-                        if receipt.get('detail'): message += ' 詳細：' + receipt['detail']
-                        progress_log.emit(folder, 'dictionary-git', 'failed' if receipt['status'] == 'failed' else 'completed', message)
-                        if job_id and (folder / 'manifest.json').is_file():
-                            lab.export_current_history(folder)
+                        self._record_sync(settings, state['record'], job_id, receipt)
                     except Exception as error:
                         # 同期結果の記録失敗でも、元の登録例外や変換結果を失わせない。
                         receipt['record_error_type'] = type(error).__name__
+
+    @staticmethod
+    def _record_sync(settings, folder, job_id, receipt):
+        if folder is None:
+            folder = Path(settings['runs_root']).resolve() / ('dictionary-git-sync-' + uuid.uuid4().hex)
+        lab.save(folder / 'dictionary-git-sync.json', receipt)
+        if job_id:
+            saved = lab.load(folder / 'app-job.json')
+            saved['dictionary_git_sync'] = receipt
+            lab.save(folder / 'app-job.json', saved)
+        message = '辞書Git同期：' + receipt.get('message', receipt['status'])
+        if receipt.get('commit'):
+            message += ' コミット=' + receipt['commit']
+        if receipt.get('detail'):
+            message += ' 詳細：' + receipt['detail']
+        state = 'failed' if receipt['status'] == 'failed' else 'completed'
+        progress_log.emit(folder, 'dictionary-git', state, message)
+        if job_id and (folder / 'manifest.json').is_file():
+            lab.export_current_history(folder)
 
     def execute(self, identifier, retry_reviewers=False, apply=False):
         path = self.directory(identifier)
