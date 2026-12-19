@@ -1,7 +1,11 @@
 #requires -Version 7.0
-param([string]$Executable=(Join-Path $PSScriptRoot '../Desktop/bin/Debug/net10.0-windows/ReadingRepair.exe'),[string]$Output=(Join-Path $PSScriptRoot '../dev/history/v0.0.5/logs/desktop'))
+param([string]$Executable=(Join-Path $PSScriptRoot '../Desktop/bin/Debug/net10.0-windows/ReadingRepair.exe'),[string]$Output)
 $ErrorActionPreference='Stop'
-$exe=[IO.Path]::GetFullPath($Executable);$out=[IO.Path]::GetFullPath($Output)
+. (Join-Path $PSScriptRoot 'ReleaseVersion.ps1')
+$exe=[IO.Path]::GetFullPath($Executable)
+$expectedVersion=Get-FileReleaseVersion ([Diagnostics.FileVersionInfo]::GetVersionInfo($exe))
+if (!$Output) { $Output=Join-Path $PSScriptRoot "../dev/history/v$expectedVersion/logs/desktop" }
+$out=[IO.Path]::GetFullPath($Output)
 [IO.Directory]::CreateDirectory($out)|Out-Null
 $id='reading-repair-test-'+[guid]::NewGuid().ToString('N')
 $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -26,6 +30,7 @@ try {
         Start-Sleep -Milliseconds 200
     }
     if(!$status -or !$status.ready -or $status.pid -ne $process.Id){throw '管理準備を確認できません。'}
+    if ($status.version -cne $expectedVersion) {throw '管理IPCとEXEの版が一致しません。'}
     $process.Refresh();$hidden=($process.MainWindowHandle -eq 0)
     if(!$hidden){throw 'startupが画面を表示しました。'}
     $wrong=Request @{command='stop';expectedPid=0}
@@ -48,4 +53,9 @@ $smoke=Join-Path $out 'smoke.json'
 $smokeArgs=@('--instance-id',$id,'--settings',$settings,'--smoke-report',$smoke)
 $ui=Start-Process -FilePath $exe -ArgumentList ($smokeArgs|ForEach-Object {'"'+$_+'"'}) -PassThru -WindowStyle Hidden
 if(!$ui.WaitForExit(30000) -or $ui.ExitCode -ne 0){throw 'WPF表示・ボタン説明の検査に失敗しました。'}
-Get-Content -LiteralPath (Join-Path $out 'management.json');Get-Content -LiteralPath $smoke
+$report=Get-Content -LiteralPath $smoke -Raw | ConvertFrom-Json
+if ($report.version -cne $expectedVersion -or $report.title -cne "ReadingRepair - ver $expectedVersion") {
+    throw '画面とEXEの版が一致しません。'
+}
+Get-Content -LiteralPath (Join-Path $out 'management.json')
+Get-Content -LiteralPath $smoke

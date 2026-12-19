@@ -5,6 +5,7 @@
 AppId={#ProductAppId}
 AppName={#ProductName}
 AppVersion={#ProductVersion}
+VersionInfoVersion={#ProductVersion}
 DefaultDirName={localappdata}\Programs\{#ProductName}
 DefaultGroupName={#ProductName}
 PrivilegesRequired=lowest

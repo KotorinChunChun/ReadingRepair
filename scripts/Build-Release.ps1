@@ -7,8 +7,9 @@ param(
 $ErrorActionPreference='Stop'
 $root=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $releaseRoot=[IO.Path]::GetFullPath($OutputRoot)
-$productVersion=(Get-Content -LiteralPath (Join-Path $root 'tool.json') -Raw|ConvertFrom-Json).version
-if($productVersion -notmatch '^\d+\.\d+\.\d+$'){throw '製品版は3桁の数値版が必要です。'}
+. (Join-Path $PSScriptRoot 'ReleaseVersion.ps1')
+$definition=Get-ReleaseDefinition $root
+$productVersion=$definition.version
 $archive=Join-Path $releaseRoot ('ReadingRepair-v'+$productVersion+'-win-x64.zip')
 if(Test-Path -LiteralPath $archive){throw '既存の配布ZIPは上書きしません。'}
 $buildId=Get-Date -Format 'yyyyMMdd-HHmmss'
@@ -33,12 +34,15 @@ if(!(Test-Path -LiteralPath $sqliteDll -PathType Leaf)){throw '置換対象のSQ
 & $python -c "from pathlib import Path; import hashlib,sys,zipfile; archive,dll=map(Path,sys.argv[1:]); sys.exit('SQLite ZIP hash mismatch') if hashlib.sha3_256(archive.read_bytes()).hexdigest() != 'c2d09c8babb9399277055c057c97a53f1ffd7c5f11d0c1f2118ffdfa39f2daa4' else None; dll.write_bytes(zipfile.ZipFile(archive).read('sqlite3.dll'))" $SQLiteArchive $sqliteDll
 if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
 foreach($file in @('Invoke-LabLlm.ps1','CodexClient.psm1')){Copy-Item -LiteralPath (Join-Path $root ('backend/'+$file)) -Destination (Join-Path $bundle 'backend')}
-dotnet publish (Join-Path $root 'Desktop/ReadingRepair.Desktop.csproj') -c Release -r win-x64 --self-contained true -p:NuGetAudit=false -o $bundle --nologo
+dotnet publish (Join-Path $root 'Desktop/ReadingRepair.Desktop.csproj') -c Release -r win-x64 --self-contained true -m:1 -p:NuGetAudit=false -o $bundle --nologo
 if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
-dotnet publish (Join-Path $root 'Registration/Registration.csproj') -c Release -r win-x64 --self-contained true -p:NuGetAudit=false -o (Join-Path $bundle 'registration') --nologo
+dotnet publish (Join-Path $root 'Registration/Registration.csproj') -c Release -r win-x64 --self-contained true -m:1 -p:NuGetAudit=false -o (Join-Path $bundle 'registration') --nologo
 if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
 foreach($file in @('LICENSE','THIRD-PARTY-NOTICES.md','Invoke-ReadingRepair.ps1','Start-ReadingRepair.ps1','tts.env.example','reviewers.env.example','sample.txt','requirements-build.txt','tool.json')){Copy-Item -LiteralPath (Join-Path $root $file) -Destination $bundle}
-$definition=Get-Content -LiteralPath (Join-Path $bundle 'tool.json') -Raw|ConvertFrom-Json
+foreach ($file in 'ReadingRepair.exe','registration/ReadingRepair.Registration.exe') {
+    $info=[Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $bundle $file))
+    if ((Get-FileReleaseVersion $info) -cne $productVersion) {throw "EXEの製品版が一致しません：$file"}
+}
 $definition.executable='ReadingRepair.exe'
 $definition|ConvertTo-Json -Depth 10|Set-Content -LiteralPath (Join-Path $bundle 'tool.json') -Encoding utf8
 & (Join-Path $PSScriptRoot 'Copy-SetupAssets.ps1') -Destination $bundle

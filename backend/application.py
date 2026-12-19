@@ -569,7 +569,8 @@ def main():
 
             with sqlite3.connect(':memory:') as db:
                 sqlite_version = db.execute('SELECT sqlite_version()').fetchone()[0]
-            result = {'name': 'ReadingRepair', 'version': '0.0.5', 'sqlite_version': sqlite_version}
+            product_version = lab.load(WORKSPACE / 'tool.json')['version']
+            result = {'name': 'ReadingRepair', 'version': product_version, 'sqlite_version': sqlite_version}
         elif args.command == 'engines': result=[{'id':tts_backends.VoiSonaBackend.id,**tts_backends.VoiSonaBackend.capabilities},{'id':tts_backends.HttpWavBackend.id,**tts_backends.HttpWavBackend.capabilities}]
         elif args.command == 'serve-voisona':
             from voisona_gateway import serve

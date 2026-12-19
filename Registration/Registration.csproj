@@ -5,10 +5,10 @@
     <UseWPF>true</UseWPF>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <AssemblyName>ReadingRepair.Registration</AssemblyName><Version>0.0.5</Version>
+    <AssemblyName>ReadingRepair.Registration</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
-    <FrameworkReference Update="Microsoft.NETCore.App;Microsoft.WindowsDesktop.App.WPF" RuntimeFrameworkVersion="10.0.14" Condition="'$(SelfContained)' == 'true'" />
-    <KnownFrameworkReference Update="Microsoft.WindowsDesktop.App;Microsoft.WindowsDesktop.App.WPF" DefaultRuntimeFrameworkVersion="10.0.14" LatestRuntimeFrameworkVersion="10.0.14" Condition="'$(SelfContained)' == 'true'" />
+    <FrameworkReference Update="Microsoft.NETCore.App;Microsoft.WindowsDesktop.App.WPF" RuntimeFrameworkVersion="10.0.16" Condition="'$(SelfContained)' == 'true'" />
+    <KnownFrameworkReference Update="Microsoft.WindowsDesktop.App;Microsoft.WindowsDesktop.App.WPF" DefaultRuntimeFrameworkVersion="10.0.16" LatestRuntimeFrameworkVersion="10.0.16" Condition="'$(SelfContained)' == 'true'" />
   </ItemGroup>
 </Project>

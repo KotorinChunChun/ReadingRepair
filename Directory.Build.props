@@ -1,0 +1,6 @@
+<Project>
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'ReadingRepair.Desktop' Or '$(MSBuildProjectName)' == 'Registration'">
+    <ProductDefinition>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)tool.json'))</ProductDefinition>
+    <Version>$([System.Text.RegularExpressions.Regex]::Match($(ProductDefinition), '&quot;version&quot;\s*:\s*&quot;([^&quot;]+)&quot;').Groups[1].Value)</Version>
+  </PropertyGroup>
+</Project>

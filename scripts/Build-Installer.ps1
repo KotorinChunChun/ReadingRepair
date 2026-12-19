@@ -14,8 +14,9 @@ $archive=[IO.Path]::GetFullPath($PortableArchive)
 $maintenance=[IO.Path]::GetFullPath($MaintenanceDirectory)
 $compilerPath=[IO.Path]::GetFullPath($Compiler)
 $expected=$ExpectedArchiveSha256.ToLowerInvariant()
-$productVersion=(Get-Content -LiteralPath (Join-Path $root 'tool.json') -Raw|ConvertFrom-Json).version
-if($productVersion -notmatch '^\d+\.\d+\.\d+$'){throw '製品版は3桁の数値版が必要です。'}
+. (Join-Path $PSScriptRoot 'ReleaseVersion.ps1')
+$definition=Get-ReleaseDefinition $root
+$productVersion=$definition.version
 if((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected){throw '採用したZIPと固定ハッシュが一致しません。'}
 foreach($name in @('KotorinToys.Maintenance.exe','coreclr.dll','hostfxr.dll','hostpolicy.dll')){
     if(!(Test-Path -LiteralPath (Join-Path $maintenance $name))){throw '自己完結型の共通Maintenanceを指定してください。'}
@@ -32,6 +33,7 @@ try {
 }finally{$zip.Dispose()}
 Expand-Archive -LiteralPath $archive -DestinationPath $stage
 $payload=Join-Path $stage 'ReadingRepair'
+if ((Get-ReleaseDefinition $payload).version -cne $productVersion) {throw 'ZIP内の製品定義の版が一致しません。'}
 $backendVersion=& (Join-Path $payload 'backend/ReadingRepair.Backend.exe') version
 if($LASTEXITCODE -ne 0 -or ($backendVersion|ConvertFrom-Json).result.version -ne $productVersion){throw 'ZIP内backendの製品版が一致しません。'}
 $payloadPrefix=[IO.Path]::GetFullPath($payload)+[IO.Path]::DirectorySeparatorChar
@@ -42,13 +44,13 @@ foreach($file in Get-ChildItem -LiteralPath $payload -Recurse -File -Filter '*.p
 }
 # 同じ採用ソースから発行した.NET入力と、検証済みランタイムを照合する。
 foreach($item in @(@{directory=$ApplicationDirectory;name='ReadingRepair'},@{directory=$RegistrationDirectory;name='ReadingRepair.Registration'})){
+    $info=[Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $item.directory ($item.name+'.exe')))
+    if ((Get-FileReleaseVersion $info) -cne $productVersion) {throw "入力EXEの製品版が一致しません：$($item.name)"}
     $config=Get-Content -LiteralPath (Join-Path $item.directory ($item.name+'.runtimeconfig.json')) -Raw|ConvertFrom-Json
-    if(@($config.runtimeOptions.includedFrameworks|Where-Object version -ne '10.0.14').Count){throw '同梱ランタイムは検証した10.0.14が必要です。'}
+    if(@($config.runtimeOptions.includedFrameworks|Where-Object version -ne '10.0.16').Count){throw '同梱ランタイムは検証した10.0.16が必要です。'}
 }
 Copy-Item -Path (Join-Path ([IO.Path]::GetFullPath($ApplicationDirectory)) '*') -Destination $payload -Recurse -Force
 Copy-Item -Path (Join-Path ([IO.Path]::GetFullPath($RegistrationDirectory)) '*') -Destination (Join-Path $payload 'registration') -Recurse -Force
-$definition=Get-Content -LiteralPath (Join-Path $root 'tool.json') -Raw|ConvertFrom-Json
-if($definition.name -ne 'ReadingRepair' -or $definition.version -ne $productVersion -or $definition.appId -ne 'KotorinToys.ReadingRepair'){throw '製品定義が一致しません。'}
 $definition.executable='ReadingRepair.exe'
 $definition.distributionStatus='published'
 $definition|ConvertTo-Json -Depth 12|Set-Content -LiteralPath (Join-Path $payload 'tool.json') -Encoding utf8
@@ -74,7 +76,7 @@ foreach($config in Get-ChildItem -LiteralPath $payload -Recurse -File -Filter '*
     }
 }
 $info=[Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $payload 'ReadingRepair.exe'))
-if($info.ProductName -ne 'ReadingRepair' -or "$($info.FileMajorPart).$($info.FileMinorPart).$($info.FileBuildPart)" -ne $productVersion){throw 'EXEの製品名・版が不正です。'}
+if($info.ProductName -ne 'ReadingRepair' -or (Get-FileReleaseVersion $info) -ne $productVersion){throw 'EXEの製品名・版が不正です。'}
 # .NET入力と共通Maintenanceのコピー後にもデバッグ情報を除外する。
 foreach($debugFile in Get-ChildItem -LiteralPath $payload -Recurse -File -Filter '*.pdb'){
     if(!$debugFile.FullName.StartsWith($payloadPrefix,[StringComparison]::OrdinalIgnoreCase)){throw '出力外の削除を拒否しました。'}
@@ -88,6 +90,9 @@ $before=@(Get-ChildItem -LiteralPath $payload -Recurse -File|ForEach-Object {
 if($LASTEXITCODE -ne 0){throw 'インストーラー生成に失敗しました。'}
 $file='ReadingRepair-'+$productVersion+'-setup.exe'
 $setup=Join-Path $stage $file
+if ((Get-FileReleaseVersion ([Diagnostics.FileVersionInfo]::GetVersionInfo($setup))) -cne $productVersion) {
+    throw 'セットアップEXEの製品版が一致しません。'
+}
 $sha=(Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
 $package=[ordered]@{id='reading-repair';name='ReadingRepair';version=$productVersion;appId='KotorinToys.ReadingRepair';file=$file;sha256=$sha;signature='unsigned-public-build';kind='inno'}
 [ordered]@{schemaVersion=1;distributionStatus='published';packages=@($package)}|ConvertTo-Json -Depth 6|Set-Content -LiteralPath (Join-Path $stage 'ReadingRepair-packages.json') -Encoding utf8

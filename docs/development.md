@@ -92,10 +92,20 @@ scripts/Build-Release.ps1はtool.jsonの製品版を使い、新しいZIPとSHA2
 scripts/Build-Installer.ps1は、同じ版のZIPと明示したSHA-256、自己完結型の共通Maintenance、署名確認済みInno Setupコンパイラー、同じ採用ソースの.NET発行物を入力にします。backend・EXE・製品定義の版を照合し、標準Inno EXE・ReadingRepair-packages.json・ReadingRepair-SHA256SUMS.txtを新規出力へ生成します。
 
 ```powershell
-$build=Get-Content ./release/v0.0.5/build-result.json -Raw | ConvertFrom-Json
+$build=Get-Content ./release/build-result.json -Raw | ConvertFrom-Json
 ./scripts/Build-Installer.ps1 -PortableArchive $build.archive -ExpectedArchiveSha256 $build.sha256 -MaintenanceDirectory <共通Maintenanceの自己完結出力> -Compiler <署名確認済みISCC.exe> -ApplicationDirectory $build.bundle -RegistrationDirectory (Join-Path $build.bundle registration)
 ```
 
 共通Maintenanceと標準テンプレートの採用ソースはKotorinToysの公開mainです。installer/product.issは採用した標準テンプレートのコピーを保持します。導入時はKotorinToys本体のインストールを必要とせず、setupだけで現在ユーザーへ導入できます。配布入力の秘密検査・本体の公開台帳照合を行ってから公開します。既存v0.0.1のタグ・ZIP・setupは変更しません。
 
 辞書自動反映の試験は、新規の隔離HTTP辞書と別プロセスのCLI、実WPF一覧を使用します。実VoiSona辞書や既存設定は変更せず、CLIロック保持中の更新抑止、入力保持、確認結果の無効化、破損後の再試行、同サイズ・同日時の変更、終了時の監視停止を確認します。
+
+## 訂正公開
+
+軽微な不具合や配布物の不備には、元の `vX.Y.Z` 系列ブランチを使います。最初の訂正番号は `vX.Y.Z.1` とし、既に第4成分がある場合は1つ増やします。公開前の作り直しは同じ番号で行い、一度公開した番号は再利用しません。修正コミットに訂正タグを付け、修正を `main` にも反映します。
+
+ビルド前に、その系列の `tool.json` の `version` を設定します。CLIと.NET、ポータブルZIP、Innoセットアップ、導入登録、配布台帳に同じ版を使います。`scripts/Test-Desktop.ps1 -Executable <発行版EXE>` で管理IPCと画面の版が実行ファイルと一致することを確認します。通常の3成分版も同じ手順でビルドできます。
+
+公開前に、同じ製品IDの新規導入と旧版からの更新を隔離環境で試し、設定・履歴の保持、配布形式・署名の区分、SHA-256を照合します。ReadingRepairは未署名の標準Innoセットアップと製品別台帳を配布します。
+
+公開を承認された場合は、KotorinToysリポジトリの `docs/development/corrected-releases.md` に従います。4成分に対応した本体が先に配布されていることを確認します。旧Releaseの本文・配布区分を控えて先に取り下げ、旧タグを保持したまま親の取り下げ台帳と公開索引に反映します。新Releaseは旧版の配布区分を引き継ぎ、本文を訂正後の仕様と配布情報に揃えます。
