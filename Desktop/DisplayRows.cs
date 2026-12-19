@@ -9,8 +9,11 @@ public sealed class SettingRow
     public string Value { get; set; } = "";
 }
 
+public sealed record CandidateAudio(string Surface, bool HasBefore, bool HasAfter);
+
 public sealed class QuestionRow
 {
+    public CandidateAudio? Audio { get; set; }
     public string Id { get; set; } = "";
     public string Label { get; set; } = "";
     public JsonObject Data { get; set; } = new();

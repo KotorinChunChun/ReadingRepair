@@ -15,7 +15,8 @@ param(
     [switch]$Build,
     [switch]$Apply,
     [switch]$RetryReviewers,
-    [switch]$Play
+    [switch]$Play,
+    [string]$Surface
 )
 $ErrorActionPreference='Stop'
 $env:PYTHONUTF8='1'
@@ -44,6 +45,7 @@ if($SettingsFile){$arguments+=@('--settings',[IO.Path]::GetFullPath($SettingsFil
 if($RetryReviewers){$arguments+='--retry-reviewers'}
 if($Apply){$arguments+='--apply'}
 if($Command -eq 'audio'){$arguments+=@('--phase',$Phase)}
+if($Surface){$arguments+=@('--surface='+$Surface)}
 if($Play){$arguments+='--play'}
 if($Command -eq 'serve-voisona'){$arguments+=@('--listen-port',$ListenPort,'--upstream-port',$UpstreamPort)}
 & $Python @arguments

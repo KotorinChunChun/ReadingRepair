@@ -1,4 +1,12 @@
 <Window x:Class="ReadingRepair.Desktop.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="ReadingRepair" Icon="assets/ReadingRepair.ico" Width="1220" Height="850" MinWidth="980" MinHeight="680" Background="#EDF2F7" FontFamily="Yu Gothic UI" FontSize="14">
+  <Window.Resources>
+    <DataTemplate x:Key="CandidateAudio">
+      <WrapPanel>
+        <Button Content="登録前 ▶" Tag="before" Click="CandidateAudio_Click" IsEnabled="{Binding HasBefore}" AutomationProperties.AutomationId="CandidateBefore" ToolTip="登録前の該当区間を試聴します。特定できない場合は全文を再生します。"/>
+        <Button Content="登録後 ▶" Tag="after" Click="CandidateAudio_Click" IsEnabled="{Binding HasAfter}" AutomationProperties.AutomationId="CandidateAfter" ToolTip="登録後の同じ語を試聴します。特定できない場合は全文を再生します。"/>
+      </WrapPanel>
+    </DataTemplate>
+  </Window.Resources>
   <DockPanel Margin="20">
     <DockPanel DockPanel.Dock="Top" Margin="4,0,4,14"><Button DockPanel.Dock="Right" Content="依存を診断" AutomationProperties.AutomationId="Diagnose" Click="Doctor_Click"/><TextBlock Text="ReadingRepair" FontSize="27" FontWeight="SemiBold" Foreground="#183750" VerticalAlignment="Center"/></DockPanel>
     <StackPanel DockPanel.Dock="Bottom" Margin="4,10,4,0"><ProgressBar x:Name="Progress" Height="4" Foreground="#2675C8"/><TextBlock x:Name="StatusText" Text="準備完了" Margin="2,8,0,0" TextWrapping="Wrap" AutomationProperties.AutomationId="Status"/></StackPanel>
@@ -16,7 +24,18 @@
         <GroupBox Grid.Row="2" Grid.Column="1" Header="登録前チェック"><DataGrid x:Name="CandidateChecks" IsReadOnly="True"><DataGrid.Columns><DataGridTextColumn Header="表記" Binding="{Binding Surface}" Width="*"/><DataGridTextColumn Header="状態" Binding="{Binding State}" Width="120"/></DataGrid.Columns></DataGrid></GroupBox>
       </Grid></TabItem>
       <TabItem Header="確認待ち"><Grid Margin="16"><Grid.ColumnDefinitions><ColumnDefinition Width="350"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-        <ListBox x:Name="Questions" AutomationProperties.AutomationId="Questions" SelectionChanged="Questions_SelectionChanged" Margin="4" HorizontalContentAlignment="Stretch"><ListBox.ItemTemplate><DataTemplate><StackPanel Margin="4,8"><TextBlock Text="{Binding Label}" TextWrapping="Wrap" FontWeight="SemiBold"/><TextBlock Text="{Binding ProposalLabel}" TextWrapping="Wrap" Margin="0,4"/><StackPanel Orientation="Horizontal"><Button Content="採用" Click="QuickAccept_Click" AutomationProperties.AutomationId="QuickAccept"/><Button Content="不採用" Click="QuickReject_Click" AutomationProperties.AutomationId="QuickReject"/></StackPanel><TextBlock Text="{Binding DecisionState}" TextWrapping="Wrap"/></StackPanel></DataTemplate></ListBox.ItemTemplate></ListBox>
+        <DockPanel>
+          <Button DockPanel.Dock="Bottom" Content="再生を停止" Click="StopAudio_Click" ToolTip="試聴を停止します。"/>
+          <ScrollViewer DockPanel.Dock="Bottom" MaxHeight="205" VerticalScrollBarVisibility="Auto">
+            <ItemsControl x:Name="ReviewedAudio">
+              <ItemsControl.ItemTemplate><DataTemplate><StackPanel Margin="8,4">
+                <TextBlock Text="{Binding Surface}" TextWrapping="Wrap"/>
+                <ContentControl Content="{Binding}" ContentTemplate="{StaticResource CandidateAudio}"/>
+              </StackPanel></DataTemplate></ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+        <ListBox ScrollViewer.HorizontalScrollBarVisibility="Disabled" x:Name="Questions" AutomationProperties.AutomationId="Questions" SelectionChanged="Questions_SelectionChanged" Margin="4" HorizontalContentAlignment="Stretch"><ListBox.ItemTemplate><DataTemplate><StackPanel Margin="4,8"><TextBlock Text="{Binding Label}" TextWrapping="Wrap" FontWeight="SemiBold"/><TextBlock Text="{Binding ProposalLabel}" TextWrapping="Wrap" Margin="0,4"/><StackPanel Orientation="Horizontal"><Button Content="採用" Click="QuickAccept_Click" AutomationProperties.AutomationId="QuickAccept"/><Button Content="不採用" Click="QuickReject_Click" AutomationProperties.AutomationId="QuickReject"/></StackPanel><ContentControl Content="{Binding Audio}" ContentTemplate="{StaticResource CandidateAudio}"/><TextBlock Text="{Binding DecisionState}" TextWrapping="Wrap"/></StackPanel></DataTemplate></ListBox.ItemTemplate></ListBox>
+        </DockPanel>
         <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto"><StackPanel Margin="12,0,0,0">
           <TextBlock Text="原文の文脈" Margin="6,4" FontWeight="SemiBold"/><TextBox x:Name="QuestionContext" IsReadOnly="True" TextWrapping="Wrap" AcceptsReturn="True" MinHeight="65"/>
           <TextBlock Text="モデルの意見" Margin="6,8,6,0" FontWeight="SemiBold"/><TextBox x:Name="Opinions" IsReadOnly="True" TextWrapping="Wrap" AcceptsReturn="True" MinHeight="85"/>

@@ -421,14 +421,22 @@ class Application:
             winsound.PlaySound(result['path'], winsound.SND_FILENAME)
         return result
 
-    def audio(self, identifier, phase, play=False):
+    def audio(self, identifier, phase, play=False, surface=None):
         path = self.directory(identifier) / ('before-2.wav' if phase == 'before' else 'after-3.wav')
         if not path.is_file(): raise ValueError('この段階の音声はまだ生成されていません。')
         result = {'path': str(path), **lab.wav_info(path)}
+        if surface is not None:
+            from candidate_audio import clip
+            original = self.input_text(path.parent, lab.load(path.parent / 'app-job.json'))
+            result.update(clip(path, original, surface))
         if play:
             if os.name != 'nt': raise ValueError('音声再生はWindowsで使用してください。')
             import winsound
-            winsound.PlaySound(str(path), winsound.SND_FILENAME)
+            if 'wav_base64' in result:
+                import base64
+                winsound.PlaySound(base64.b64decode(result['wav_base64']), winsound.SND_MEMORY)
+            else:
+                winsound.PlaySound(str(path), winsound.SND_FILENAME)
         return result
 
     def export(self, identifier):
@@ -537,6 +545,7 @@ def main():
     parser.add_argument('--retry-reviewers', action='store_true')
     parser.add_argument('--apply', action='store_true', help='検証済み候補の適用を許可して再開する')
     parser.add_argument('--phase', choices=('before','after'), default='after')
+    parser.add_argument('--surface')
     parser.add_argument('--play', action='store_true')
     parser.add_argument('--listen-port', type=int, default=32766)
     parser.add_argument('--upstream-port', type=int, default=32767)
@@ -575,7 +584,7 @@ def main():
         elif args.command == 'status': result = app.status(args.job)
         elif args.command == 'history': result = app.history()
         elif args.command == 'answer': result = app.answer(args.job, payload)
-        elif args.command == 'audio': result = app.audio(args.job, args.phase, args.play)
+        elif args.command == 'audio': result = app.audio(args.job, args.phase, args.play, args.surface)
         elif args.command == 'export': result = app.export(args.job)
         elif args.command == 'dictionary': result = app.dictionary()
         elif args.command == 'check-dictionary': result = app.check_dictionary(payload)

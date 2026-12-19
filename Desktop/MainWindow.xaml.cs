@@ -71,7 +71,7 @@ public partial class MainWindow : Window
         Closing += (_,e) =>
         {
             if(busy) { e.Cancel=true; _=Safe(RequestStop);StatusText.Text="停止を要求しました。処理の停止後に終了してください。"; }
-            else player.Stop();
+            else StopPlayback();
         };
     }
 
@@ -93,6 +93,7 @@ public partial class MainWindow : Window
         AddDictionaryButton.IsEnabled=!value && checkedDictionary?["can_register"]?.GetValue<bool>()==true;
         TestPlaybackButton.IsEnabled=!value && TestAudioKey()!=null;
         Questions.IsEnabled=!value;
+        ReviewedAudio.IsEnabled=!value;
     }
     async Task ReloadSettings()
     {
@@ -118,6 +119,7 @@ public partial class MainWindow : Window
     {
         if(currentId==null)return;
         var requestedId=currentId;
+        if (Text(current?["id"]) != requestedId) StopPlayback();
         var loaded=await backend.Call("status",job:requestedId);
         if(requestedId!=currentId)return;
         current=loaded;
@@ -128,9 +130,21 @@ public partial class MainWindow : Window
         }
         var selected=(Questions.SelectedItem as QuestionRow)?.Id;
         var answers = current["user_answers"]?.AsArray();
-        Questions.ItemsSource = current["questions"]?.AsArray().OfType<JsonObject>()
-            .Select(question => QuestionRow.From(question, answers))
-            .ToList();
+        bool before = File.Exists(Text(current["audio_before"]));
+        bool after = File.Exists(Text(current["audio_after"]));
+        var questions = current["questions"]?.AsArray().OfType<JsonObject>()
+            .Select(question => QuestionRow.From(question, answers)).ToList() ?? [];
+        foreach (var question in questions)
+            question.Audio = new CandidateAudio(Text(question.Data["surface"]), before, after);
+        Questions.ItemsSource = questions;
+        var candidates = current["summary"]?["reference_decision"]?["decisions"]?.AsArray()
+            .Select(row => Text(row?["surface"])) ?? [];
+        var registered = current["dictionary_precheck"]?["entries"]?.AsArray()
+            .Select(row => Text(row?["surface"])) ?? [];
+        ReviewedAudio.ItemsSource = candidates.Concat(registered)
+            .Where(surface => surface.Length > 0 && Text(current["original"]).Contains(surface))
+            .Except(questions.Select(row => row.Audio!.Surface))
+            .Select(surface => new CandidateAudio(surface, before, after)).ToList();
         Questions.SelectedItem=Questions.Items.Cast<QuestionRow>().FirstOrDefault(q=>q.Id==selected) ?? Questions.Items.Cast<QuestionRow>().FirstOrDefault();
         ResumeButton.Content=Text(current["status"])=="candidates_ready" ? "候補を適用して再開" : "選択した実行を再開";
         StatusText.Text=JobState(current);
@@ -370,10 +384,49 @@ public partial class MainWindow : Window
         var path=Text(current?["report"]);if(!File.Exists(path))throw new InvalidOperationException("履歴から記録のある実行を選択してください。");
         Process.Start(new ProcessStartInfo(path){UseShellExecute=true});return Task.CompletedTask;
     });
+    int playbackRequest;
+    void StopPlayback()
+    {
+        playbackRequest++;
+        player.Stop();
+        player.Stream?.Dispose();
+        player.Stream = null;
+    }
+
+    async void CandidateAudio_Click(object sender, RoutedEventArgs e)
+    {
+        if (busy || currentId == null || sender is not Button { DataContext: CandidateAudio audio, Tag: string phase }) return;
+        StopPlayback();
+        var request = playbackRequest;
+        var job = currentId;
+        var label = phase == "before" ? "登録前" : "登録後";
+        StatusText.Text = $"「{audio.Surface}」の{label}の音声を準備中";
+        try
+        {
+            var result = await backend.Call("audio", job: job, options: ["--phase", phase, "--surface=" + audio.Surface]);
+            if (request != playbackRequest || currentId != job) return;
+            if (result["wav_base64"] is { } clip)
+            {
+                player.Stream = new MemoryStream(Convert.FromBase64String(Text(clip)));
+                StatusText.Text = $"「{audio.Surface}」の{label}を試聴中";
+            }
+            else
+            {
+                player.SoundLocation = Text(result["path"]);
+                StatusText.Text = label + "　" + Text(result["reason"]);
+            }
+            player.Play();
+        }
+        catch (Exception error)
+        {
+            if (request == playbackRequest && currentId == job) StatusText.Text = error.Message;
+        }
+    }
+
     void Play(string key)
     {
         var file=Text(current?[key]);if(!File.Exists(file))throw new InvalidOperationException("この段階の音声はまだ生成されていません。");
-        player.Stop();player.SoundLocation=file;player.Play();
+        StopPlayback();player.SoundLocation=file;player.Play();
         StatusText.Text=key=="audio_before" ? "登録前の音声を再生しています。":"登録後の音声を再生しています。";
     }
     string? TestAudioKey()=>File.Exists(Text(current?["audio_after"])) ? "audio_after" : File.Exists(Text(current?["audio_before"])) ? "audio_before" : null;
@@ -384,5 +437,5 @@ public partial class MainWindow : Window
     });
     void PlayBefore_Click(object sender,RoutedEventArgs e)=>_=Safe(()=>{Play("audio_before");return Task.CompletedTask;});
     void PlayAfter_Click(object sender,RoutedEventArgs e)=>_=Safe(()=>{Play("audio_after");return Task.CompletedTask;});
-    void StopAudio_Click(object sender,RoutedEventArgs e)=>player.Stop();
+    void StopAudio_Click(object sender,RoutedEventArgs e)=>StopPlayback();
 }

@@ -72,6 +72,8 @@ internal static class Program
     static void CheckQuestion(MainWindow window)
     {
         var questions = (ListBox)window.FindName("Questions");
+        Check(questions.SelectedItem is QuestionRow { Audio: { Surface: "上手", HasBefore: false, HasAfter: false } },
+            "旧履歴で未生成の音声は再生不可");
         var opinions = ((TextBox)window.FindName("Opinions")).Text;
         Check(questions.SelectedItem is QuestionRow { ProposedReading: "カミテ", DecisionState: "採用済み：カミテ" },
             "保存済みの回答を一次案より優先する");
